@@ -276,6 +276,18 @@ public class AdaptiveTutorialUserCommentSkill extends AdaptiveTutorialBaseSkill
 			log.info("Tutor LLM call: " + (System.currentTimeMillis() - started) + " ms");
 			JSONObject structured = response.getResponsePayload();
 			String message = structured == null ? null : (String) structured.get("message");
+			// TestU local patch: the model sometimes returns a stub ("I", 2026-11-29); ask once more.
+			if (message != null && message.replaceAll("[^\\p{L}]", "").length() < 12)
+			{
+				log.warn("Tutor reply too short, retrying: " + message);
+				response = thinking.callStructure(tutorMessageContext, "chat_tutor_usercomment");
+				structured = response.getResponsePayload();
+				message = structured == null ? null : (String) structured.get("message");
+				if (message != null && message.replaceAll("[^\\p{L}]", "").length() < 12)
+				{
+					message = null;
+				}
+			}
 			if (message == null)
 			{
 				tutorMessageContext.error("No answer from tutorial context for: " + usermessage);
