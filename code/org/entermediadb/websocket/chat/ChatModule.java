@@ -627,75 +627,12 @@ public class ChatModule extends BaseMediaModule
 		inReq.putPageValue("createnew", false);
 	}
 
-	protected MultiValued findExistingChannel(WebPageRequest inReq, Searcher channelsearcher, Data entity, String channeldatamodule, String channeltype)
-	{
-		MultiValued currentchannel = null;
-		if ("agenttutorchat".equals(channeltype))
-		{
-			currentchannel =
-				(MultiValued) channelsearcher.query().exact("dataid", entity).exact("searchtype", channeldatamodule).exact("user", inReq.getUserName()).not("testuchat", "true").sort("refreshdateDown").searchOne();
-			return currentchannel;
-		}
-
-		Calendar now = DateStorageUtil.getStorageUtil().createCalendar();
-		now.add(Calendar.HOUR_OF_DAY, -1);
-
-		// TODO: Add flag for multi user
-		if (entity != null)
-		{
-			boolean isowner = false;
-			if (channeltype.equals("agententitychat"))
-			{
-				isowner = inReq.getUserName().equals(entity.get("owner"));
-				if (isowner)
-				{
-					// Owner of the entity can see all chats
-					currentchannel = (MultiValued) channelsearcher.query()
-						.exact("dataid", entity.getId())
-						.exact("searchtype", channeldatamodule)
-						.after("refreshdate", now.getTime())
-						.sort("refreshdateDown")
-						.searchOne();
-				}
-				else
-				{
-					currentchannel = (MultiValued) channelsearcher.query()
-						.exact("dataid", entity.getId())
-						.exact("searchtype", channeldatamodule)
-						.exact("user", inReq.getUserName())
-						.after("refreshdate", now.getTime())
-						.sort("refreshdateDown")
-						.searchOne();
-				}
-			}
-			else
-			{
-				currentchannel = (MultiValued) channelsearcher.query()
-					.exact("dataid", entity.getId())
-					.exact("searchtype", channeldatamodule)
-					.after("refreshdate", now.getTime())
-					.sort("refreshdateDown")
-					.searchOne();
-			}
-		}
-		else
-		{
-			// By user
-			currentchannel = (MultiValued) channelsearcher.query().exact("user", inReq.getUserName()).missing("dataid").after("refreshdate", now.getTime()).sort("refreshdateDown").searchOne();
-		}
-
-		return currentchannel;
-	}
-
-	public void loadUserChannels(WebPageRequest inReq)
-	{
-		MediaArchive archive = getMediaArchive(inReq);
-		Searcher channelsearcher = archive.getSearcher("channel");
-		Collection channels = channelsearcher.query().exact("user", inReq.getUserName()).sort("refreshdateDown").search();
-		inReq.putPageValue("userchannels", channels);
-	}
-
-	public void loadChannelChat(WebPageRequest inReq)
+	/**
+	 * Gets the chat history of a channel
+	 * 
+	 * @param inReq
+	 */
+	public void loadChannelHistory(WebPageRequest inReq)
 	{
 		MediaArchive archive = getMediaArchive(inReq);
 		String channelid = inReq.getRequestParameter("channelid");
@@ -767,7 +704,7 @@ public class ChatModule extends BaseMediaModule
 		MultiValued currentchannel = null;
 		if ("agenttutorchat".equals(channeltype))
 		{
-			currentchannel = (MultiValued) channelsearcher.query().exact("dataid", entity).exact("searchtype", channeldatamodule).exact("user", inReq.getUserName()).sort("refreshdateDown").searchOne();
+			currentchannel = (MultiValued) channelsearcher.query().exact("dataid", entity).exact("searchtype", channeldatamodule).exact("user", inReq.getUserName()).not("testuchat", "true").sort("refreshdateDown").searchOne();
 			return currentchannel;
 		}
 

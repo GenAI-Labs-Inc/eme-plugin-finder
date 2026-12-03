@@ -318,6 +318,11 @@ public class FailoverLlmConnection implements LlmConnection
 		return first().renderLocalAction(inContext, inTemplate);
 	}
 
+	public LlmResponse renderLocalAction(AgentContext inContext, org.openedit.page.Page inTemplate)
+	{
+		return first().renderLocalAction(inContext, inTemplate);
+	}
+
 	public LlmResponse createResponse()
 	{
 		return first().createResponse();

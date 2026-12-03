@@ -58,47 +58,23 @@ public class UserNotifyManager
 
 	protected void receiveLogin(UserNotifyConnection inConnection, JSONObject map)
 	{
-		String username = (String) map.get("userid");
-		String keyorpasswordentered = (String) map.get("entermediakey");
-		if (username == null || keyorpasswordentered == null)
+		String username = String.valueOf(map.get("userid"));
+		if (username == null)
 		{
 			return;
 		}
 		// setDesktop(getDesktop());
 		// authenticated
-		User user = (User) getSearcherManager().getData("system", "user", username);
-		if (user == null) // TODO: Authenticate key (with expiration)
+		// The client sends a key token (grant_type=key) or an application password as "token"
+		String token = (String) map.get("token");
+		User user = token == null ? null : ((UserManager) getModuleManager().getBean("system", "userManager")).getUserByBearerToken(token);
+		if (user == null || !user.getId().equals(username))
 		{
 			JSONObject authenticated = new JSONObject();
 			authenticated.put("command", "authenticatefail");
 			authenticated.put("reason", "Invalid or expired token");
 			inConnection.sendMessage(authenticated);
 			return;
-		}
-		String key = getStringEncrytion().getEnterMediaKey(user);
-
-		// Apps hold the OAuth access_token (a temp key with a timestamp); verify that one with its expiry
-		boolean tempkey = keyorpasswordentered.contains(StringEncryption.TIMESTAMP);
-		if (tempkey && !getStringEncrytion().verifyEnterMediaKey(user, user.getPassword(), keyorpasswordentered))
-		{
-			JSONObject authenticated = new JSONObject();
-			authenticated.put("command", "authenticatefail");
-			authenticated.put("reason", "Key did not match");
-			inConnection.sendMessage(authenticated);
-			return;
-		}
-		if (!tempkey && !key.equals(keyorpasswordentered))
-		{
-			// check password
-			String clearpassword = getStringEncrytion().decryptIfNeeded(user.getPassword());
-			if (!keyorpasswordentered.equals(clearpassword))
-			{
-				JSONObject authenticated = new JSONObject();
-				authenticated.put("command", "authenticatefail");
-				authenticated.put("reason", "Password did not match");
-				inConnection.sendMessage(authenticated);
-				return;
-			}
 		}
 		inConnection.setUserId(username);
 

@@ -138,7 +138,7 @@ public class UserNotifyConnection extends Endpoint implements MessageHandler.Par
 	}
 
 	/**
-	 * Clients send one login ({command: login, userid, entermediakey}) and then only keepalives; everything else flows out
+	 * Clients send one login ({command: login, userid, token}) and then only keepalives; everything else flows out
 	 * through UserNotifyManager.sentNotifications.
 	 */
 	@Override

@@ -1400,7 +1400,18 @@ public class AgentJobManager implements SkillStatusListener, CatalogEnabled
 			agentmessage.setValue("nextfunctionname", nextFunctionName);
 			agentmessage.setValue("chatmessagestatus", "completed");
 
-			agentmessage.setValue("agentcontextvalues", inContext.toJSONString());
+			// Prompt scratch (lesson text, excerpts, the built prompt) is per reply: stored, it
+			// bloated every row and loadChatContext replayed it into the next reply's context.
+			String contextjson = inContext.toJSONString();
+			if (inContext instanceof org.entermediadb.ai.llm.BaseAgentContext)
+			{
+				org.json.simple.JSONObject slim = ((org.entermediadb.ai.llm.BaseAgentContext) inContext).toJSON();
+				slim.remove("chathistory");
+				slim.remove("referenceexcerpts");
+				slim.remove("learnerprompt");
+				contextjson = slim.toJSONString();
+			}
+			agentmessage.setValue("agentcontextvalues", contextjson);
 
 			getMediaArchive().saveData("chatterbox", agentmessage);
 
@@ -1410,6 +1421,13 @@ public class AgentJobManager implements SkillStatusListener, CatalogEnabled
 			functionMessageUpdate.put("user", "agent");
 			functionMessageUpdate.put("channel", agentmessage.get("channel"));
 			functionMessageUpdate.put("messageid", agentmessage.getId());
+			// TestU: the app's context_requestid comes back so a reply finds its question; matching
+			// by arrival order shifted every later reply by one after a single lost broadcast.
+			Object requestid = inContext.getContextValue("requestid");
+			if (requestid != null)
+			{
+				functionMessageUpdate.put("replytoid", String.valueOf(requestid));
+			}
 			if (messageplain == null)
 			{
 				messageplain = "New message";
