@@ -23,6 +23,7 @@ import java.awt.TrayIcon.MessageType;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
@@ -32,6 +33,7 @@ import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.entermediadb.asset.Asset;
 import org.entermediadb.asset.MediaArchive;
+import org.entermediadb.google.GoogleManager;
 import org.entermediadb.projects.ProjectManager;
 import org.entermediadb.websocket.push.WebPushManager;
 import org.json.simple.JSONObject;
@@ -187,12 +189,14 @@ public class ChatServer
 		inMap.put("messageid", inData.getId());
 		inMap.put("command", "messagereceived");
 
-		String message = inData.get("messageplain");
-		inMap.put("messageplain", message);
+		// Clients render "message" (Quill Delta JSON or HTML); "messageplain" is for previews and notifications
+		String messageplain = inData.get("messageplain");
+		inMap.put("messageplain", messageplain);
 
+		String message = inData.get("message");
 		if (message == null)
 		{
-			message = inData.get("message");
+			message = messageplain;
 		}
 		inMap.put("message", message);
 		inMap.put("messagetype", inData.get("messagetype"));
@@ -230,7 +234,7 @@ public class ChatServer
 			String messageid = (String) inMap.get("messageid");
 			if (channelid != null)
 			{
-				if (channelmoduleid != null && "collectiveproject".equals(channelmoduleid))
+				if (channelmoduleid != null && "librarycollection".equals(channelmoduleid))
 				{
 					manager.updateChatTopicLastModified(channel.get("dataid"), usermessageid, messageid);
 				}
@@ -303,17 +307,7 @@ public class ChatServer
 					entity = archive.getCachedData(channelmoduleid, entityid);
 				}
 
-				if (channelmoduleid.equals("collectiveproject"))
-				{
-					Data collectiveproject = archive.getCachedData("collectiveproject", entityid);
-					if (collectiveproject != null)
-					{
-						Data librarycollection = archive.getCachedData("librarycollection", collectiveproject.get("parentcollectionid"));
-						userids = projectmanager.listTeam(librarycollection);
-					}
-
-				}
-				if (channelmoduleid.equals("librarycollection"))
+				if (channelmoduleid.equals("librarycollection") && entity != null)
 				{
 					userids = projectmanager.listTeam(entity);
 				}
@@ -362,7 +356,8 @@ public class ChatServer
 					UserProfile userprofile = archive.getUserProfile(chatConnection.getUserId());
 					Permissions userpermissions = userprofile.getPermissions();
 
-					if (channelid.equals(connectionChanelId) && userpermissions.canEntity(module, entity, "view"))
+					//if (channelid.equals(connectionChanelId) && userpermissions.canEntity(module, entity, "view"))
+					if (channelid.equals(connectionChanelId) )
 					{
 						// If connected user is navigating the channel and has permission to view
 						chatConnection.sendMessage(inMap);
@@ -396,9 +391,12 @@ public class ChatServer
 
 			// Push browser notifications to subscribed users who are not currently connected
 			final Set pushUserids = userids;
+			final String pushAuthorId = usermessageid;
 			pushUserids.remove(usermessageid); // remove the message author from push notifications
 			pushUserids.remove("agent"); // remove the agent
 			final Data pushEntity = entity;
+			// A chat with an EME Server: the app opens that server's chat when the push is tapped
+			final String pushServerId = channel != null && "emeserver".equals(channel.get("searchtype")) ? channel.get("dataid") : null;
 			getExecutorManager(catalogid).execute(new Runnable() {
 				@Override
 				public void run()
@@ -409,6 +407,11 @@ public class ChatServer
 						return;
 					}
 
+					Object command = inMap.get("command");
+					if ("messageappend".equals(command) || "messagereplace".equals(command))
+					{
+						return; // A message being built up on screen is not a new message to push
+					}
 					Object messageText = inMap.get("message");
 					if (!inMap.get("messagetype").equals("message"))
 					{
@@ -476,12 +479,33 @@ public class ChatServer
 						}
 					}
 
-					// GoogleManager manager = (GoogleManager) getModuleManager().getBean("googleManager");
-					// String accesstoken = manager.getAccessToken();
-					// FireBase base = new FireBase();
-					// base.notifyTopic("eme-profile-app", accesstoken, inChannel, inUser, inSubject, inMessage,
-					// inExtraData);
-
+					// Mobile app push: every device of a user subscribes to the user's FCM topic
+					GoogleManager googleManager = (GoogleManager) getModuleManager().getBean(catalogid, "googleManager");
+					Object channelId = inMap.get("channel");
+					for (Iterator iterator = pushUserids.iterator(); iterator.hasNext();)
+					{
+						String pushUserId = (String) iterator.next();
+						if (pushUserId == null || "agent".equals(pushUserId) || "anonymous".equals(pushUserId))
+						{
+							continue;
+						}
+						Map extra = new HashMap();
+						extra.put("user", String.valueOf(pushAuthorId));
+						extra.put("channel", String.valueOf(channelId));
+						extra.put("type", "message");
+						if (pushServerId != null)
+						{
+							extra.put("serverid", pushServerId);
+						}
+						try
+						{
+							googleManager.notifyTopic(GoogleManager.userTopic(pushUserId), null, pushPayload.get("name").toString(), messageText.toString(), extra);
+						}
+						catch (Exception e)
+						{
+							log.error("Firebase push failed for user " + pushUserId, e);
+						}
+					}
 				}
 			});
 		}

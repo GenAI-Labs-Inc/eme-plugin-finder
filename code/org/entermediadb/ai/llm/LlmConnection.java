@@ -1,10 +1,10 @@
 package org.entermediadb.ai.llm;
 
 import java.util.Map;
-
 import org.entermediadb.ai.AgentContext;
 import org.json.simple.JSONObject;
 import org.openedit.Data;
+import org.openedit.page.Page;
 
 public interface LlmConnection
 {
@@ -26,6 +26,8 @@ public interface LlmConnection
 	public String loadInputFromTemplate(AgentContext agentcontext, String inTemplate);
 
 	public LlmResponse renderLocalAction(AgentContext llmreuest, String inTemplate);
+
+	public LlmResponse renderLocalAction(AgentContext llmreuest, Page inTemplate);
 
 	public LlmResponse callCreateFunction(AgentContext agentcontext, String inFunction);
 

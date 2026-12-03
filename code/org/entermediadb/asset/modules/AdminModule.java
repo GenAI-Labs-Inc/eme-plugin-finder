@@ -17,22 +17,28 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.UUID;
 import java.util.Enumeration;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
+import org.apache.http.client.methods.CloseableHttpResponse;
 import org.entermediadb.asset.Category;
+import org.entermediadb.asset.MediaArchive;
 import org.entermediadb.authenticate.AutoLoginProvider;
 import org.entermediadb.authenticate.AutoLoginResult;
-import org.entermediadb.authenticate.BaseAutoLogin;
 import org.entermediadb.google.GoogleManager;
+import org.entermediadb.server.EmeServerAccountManager;
 import org.entermediadb.users.AllowViewing;
 import org.entermediadb.users.PasswordHelper;
+import org.json.simple.JSONObject;
 import org.openedit.Data;
 import org.openedit.OpenEditException;
 import org.openedit.WebPageRequest;
+import org.openedit.data.Searcher;
 import org.openedit.data.SearcherManager;
 import org.openedit.page.Page;
 import org.openedit.page.PageRequestKeys;
@@ -47,6 +53,7 @@ import org.openedit.users.UserManager;
 import org.openedit.users.UserManagerException;
 import org.openedit.users.authenticate.AuthenticationRequest;
 import org.openedit.util.DateStorageUtil;
+import org.openedit.util.HttpSharedConnection;
 import org.openedit.util.StringEncryption;
 import org.openedit.util.URLUtilities;
 import com.warrenstrange.googleauth.GoogleAuthenticator;
@@ -67,7 +74,7 @@ public class AdminModule extends BaseMediaModule
 	protected String fieldRootFTPURL;
 	protected static final String UNAME = "username";
 	protected static final String EMAIL = "to";
-	protected StringEncryption fieldCookieEncryption;
+	protected StringEncryption fieldStringEncryption;
 	protected SendMailModule sendMailModule;
 	protected List fieldWelcomeFiles;
 	protected List fieldAutoLoginProviders;
@@ -153,6 +160,30 @@ public class AdminModule extends BaseMediaModule
 
 		if (emailaddress == null)
 		{
+			String username = inReq.getRequestParameter("username");
+			if (username != null)
+			{
+				User user = getUserManager(inReq).getUser(username);
+				if (user != null)
+				{
+					emailaddress = user.getEmail();
+				}
+			}
+		}
+
+		if (emailaddress == null && inReq.getRequestParameter(UNAME) != null)
+		{
+			// Callers that only know the username (e.g. bin/refreshtoken.sh); the code is still emailed to the
+			// address on file
+			User byname = getUserManager(inReq).getUser(inReq.getRequestParameter(UNAME));
+			if (byname != null)
+			{
+				emailaddress = byname.getEmail();
+			}
+		}
+
+		if (emailaddress == null)
+		{
 			inReq.putPageValue("commandSucceeded", "missingparam");
 			// log.error("Invalid information");
 			return;
@@ -185,6 +216,10 @@ public class AdminModule extends BaseMediaModule
 			if (foundUser.isEnabled())
 			{
 				String userCode = getUserManager(inReq).createNewTempLoginKey(username, emailaddress, firstName, lastName, screenName, false);
+				log.info("Login code: " + userCode);
+
+				String loginlinktoken = getUserManager(inReq).createNewTempLoginLink(username, emailaddress, firstName, lastName, screenName);
+				inReq.putPageValue("loginlinktoken", loginlinktoken);
 
 				if (userCategory != null)
 				{
@@ -197,6 +232,7 @@ public class AdminModule extends BaseMediaModule
 				{
 					passwordHelper.emailPasswordReminder(inReq, getPageManager(), userCode, emailaddress);
 				}
+				inReq.putPageValue("username", username);
 			}
 			else
 			{
@@ -218,7 +254,17 @@ public class AdminModule extends BaseMediaModule
 			else
 			{
 				firstName = inReq.getRequestParameter("firstName");
+				if (firstName == null)
+				{
+					firstName = inReq.getRequestParameter("firstname");
+				}
+
 				lastName = inReq.getRequestParameter("lastName");
+				if (lastName == null)
+				{
+					lastName = inReq.getRequestParameter("lastname");
+				}
+
 				if (firstName == null || lastName == null)
 				{
 					Boolean allowguestregistration = Boolean.parseBoolean(inReq.findPathValue("allowguestregistration"));
@@ -229,6 +275,7 @@ public class AdminModule extends BaseMediaModule
 
 				screenName = inReq.getRequestParameter("screenName");
 				String userCode = getUserManager(inReq).createNewTempLoginKey(null, emailaddress, firstName, lastName, screenName, false);
+				inReq.putPageValue("loginlinktoken", getUserManager(inReq).createNewTempLoginLink(null, emailaddress, firstName, lastName, screenName));
 				String subject = "Login Code";
 				inReq.putPageValue("subject", subject);
 				passwordHelper.emailPasswordReminder(inReq, getPageManager(), userCode, emailaddress);
@@ -312,21 +359,16 @@ public class AdminModule extends BaseMediaModule
 			}
 
 			String tempsecuritykey = getUserManager(inReq).createNewTempLoginKey(username, emailaddress, firstName, lastName, screenName, false);
+			inReq.putPageValue("loginlinktoken", getUserManager(inReq).createNewTempLoginLink(username, emailaddress, firstName, lastName, screenName));
 
 			PasswordHelper passwordHelper = getPasswordHelper(inReq);
-			String key = null;
-			if (foundUser != null)
-			{
-				key = getUserManager(inReq).getStringEncryption().getTempEnterMediaKey(foundUser); // Optional
-			}
-
 			if (foundUser != null && foundUser.isEnabled())
 			{
 				/*
 				 * if(userCategory != null) { foundUser.setValue("logincategoryid",userCategory.getId());
 				 * getUserManager(inReq).saveUser(foundUser); }
 				 */
-				passwordHelper.emailPasswordReminder(inReq, getPageManager(), tempsecuritykey, key, emailaddress);
+				passwordHelper.emailPasswordReminder(inReq, getPageManager(), tempsecuritykey, emailaddress);
 			}
 			else
 			{
@@ -371,50 +413,6 @@ public class AdminModule extends BaseMediaModule
 
 	}
 
-	/**
-	 * @deprecated use String passenc =
-	 *             getUserManager(inReq).getStringEncryption().getPasswordMd5(foundUser.getPassword());
-	 * @param inReq
-	 */
-	public void getKey(WebPageRequest inReq)
-	{
-		User foundUser = inReq.getUser();
-		if (foundUser == null)
-		{
-			return;
-		}
-		String passenc = getUserManager(inReq).getStringEncryption().getPasswordMd5(foundUser.getPassword());
-		passenc = foundUser.getUserName() + "md542" + passenc;
-		try
-		{
-			String expiry = inReq.getPageProperty("temporary_password_expiry");
-			if (expiry == null || expiry.isEmpty())
-			{
-				log.info("Temporary password expiry is not enabled.");
-			}
-			else
-			{
-				String tsenc = getUserManager(inReq).getStringEncryption().encrypt(String.valueOf(new Date().getTime()));
-				if (tsenc != null && !tsenc.isEmpty())
-				{
-					if (tsenc.startsWith("DES:"))
-						tsenc = tsenc.substring("DES:".length());// kloog: remove DES: prefix since appended to URL
-					passenc += StringEncryption.TIMESTAMP + tsenc;
-				}
-				else
-				{
-					log.info("Unable to append encrypted timestamp. Autologin URL does not have an expiry.");
-				}
-			}
-			inReq.putPageValue("userKey", passenc);
-		}
-		catch (OpenEditException oex)
-		{
-			log.error(oex.getMessage(), oex);
-			log.info("Unable to append encrypted timestamp. Autologin URL does not have an expiry.");
-		}
-	}
-
 	public void loadPermissions(WebPageRequest inReq) throws Exception
 	{
 		// Move to $canviewsettings in $profile.can("viewsettings")
@@ -440,7 +438,7 @@ public class AdminModule extends BaseMediaModule
 		}
 	}
 
-	public Permissions loadPermissionFinder(WebPageRequest inReq) 
+	public Permissions loadPermissionFinder(WebPageRequest inReq)
 	{
 		UserProfile profile = inReq.getUserProfile();
 		if (profile != null)
@@ -453,22 +451,39 @@ public class AdminModule extends BaseMediaModule
 		return null;
 	}
 
-	public boolean canEntity(WebPageRequest inReq)
+	public boolean canModule(WebPageRequest inReq)
 	{
 		String permission = inReq.findValue("permission");
-		
+
 		String moduleid = inReq.findValue("module");
 		if (moduleid != null)
 		{
 			Data module = getMediaArchive(inReq).getCachedData("module", moduleid);
-			Data data = (Data)inReq.getPageValue("asset");
+
+			Permissions permissions = loadPermissionFinder(inReq);
+			boolean can = permissions.canModule(module, permission);
+			return can;
+
+		}
+		return false;
+	}
+
+	public boolean canEntity(WebPageRequest inReq)
+	{
+		String permission = inReq.findValue("permission");
+
+		String moduleid = inReq.findValue("module");
+		if (moduleid != null)
+		{
+			Data module = getMediaArchive(inReq).getCachedData("module", moduleid);
+			Data data = (Data) inReq.getPageValue("asset");
 			if (data == null)
 			{
-				data = (Data)inReq.getPageValue("entity");
+				data = (Data) inReq.getPageValue("entity");
 			}
 			if (data == null)
 			{
-				data = (Data)inReq.getPageValue("data");
+				data = (Data) inReq.getPageValue("data");
 			}
 			if (data != null)
 			{
@@ -476,9 +491,6 @@ public class AdminModule extends BaseMediaModule
 				boolean can = permissions.canEntity(module, data, permission);
 				return can;
 			}
-			
-
-
 		}
 		return false;
 	}
@@ -559,19 +571,12 @@ public class AdminModule extends BaseMediaModule
 	 */
 	public void login(WebPageRequest inReq) throws Exception
 	{
-		String entermediakey = inReq.getRequestParameter("entermedia.key");
-		if (entermediakey == null)
-		{
-			entermediakey = inReq.getRequestParameter("entermediakey");
-		}
 		String account = inReq.getRequestParameter("accountname");
 		if (account == null)
 		{
 			account = inReq.getRequestParameter("id");
 		}
 		String email = inReq.getRequestParameter("email");
-
-		String password = inReq.getRequestParameter("password");
 
 		if (Boolean.parseBoolean(inReq.findValue("forcelowercaseusername")))
 		{
@@ -593,14 +598,14 @@ public class AdminModule extends BaseMediaModule
 			}
 			String siteRoot = inReq.getSiteRoot();
 
-			if (sendTo != null && !sendTo.contains("authentication") && siteRoot != null && sendTo.startsWith(siteRoot) && (sendTo.endsWith("html") || sendTo.endsWith("jpg")))
+			if (sendTo != null && !sendTo.contains("authentication") && siteRoot != null && sendTo.startsWith(siteRoot) && (sendTo.endsWith("html") || sendTo.endsWith("jpg") || sendTo.contains(".html?")))
 			{ // the original page someone might have
 				// been on
 				inReq.putSessionValue("fullOriginalEntryPage", sendTo);
 			}
 		}
 
-		if (entermediakey == null && account == null && email == null && inReq.getRequest() != null)
+		if (account == null && email == null && inReq.getRequest() != null)
 		{
 			// log.info("Missing parameters " + entermediakey + " and " + account + "
 			// email:" + email );
@@ -608,13 +613,6 @@ public class AdminModule extends BaseMediaModule
 		}
 		else
 		{
-			if (entermediakey != null)
-			{
-				if (entermediakey.indexOf("md5") != -1)
-				{
-					account = entermediakey.substring(0, entermediakey.indexOf("md5"));
-				}
-			}
 			UserManager userManager = getUserManager(inReq);
 			User user = null;
 			if (account == null)
@@ -635,8 +633,7 @@ public class AdminModule extends BaseMediaModule
 				{
 					if (!"system".equals(userManager.getUserSearcher().getCatalogId()))
 					{
-						log.error("Catalog has customized searchtypes table for user and group database. " + "Make sure users exist in: WEB-INF/data/" + userManager.getUserSearcher().getCatalogId()
-							+ "/users");
+						log.error("Catalog has customized searchtypes table for user and group database. " + "Make sure users exist in: WEB-INF/data/" + userManager.getUserSearcher().getCatalogId() + "/users");
 					}
 				}
 				if (user == null && account.contains("@"))
@@ -645,6 +642,14 @@ public class AdminModule extends BaseMediaModule
 				}
 			}
 			String templogincode = inReq.getRequestParameter("templogincode");
+			if (templogincode != null && templogincode.length() > 6 && inReq.getRequest() != null && !"POST".equalsIgnoreCase(inReq.getRequest().getMethod()))
+			{
+				// Link tokens only work from the confirmation page's POST: mail scanners and link previews GET
+				// every URL in an email
+				inReq.putPageValue("oe-exception", "Please use the Continue button on the login confirmation page");
+				inReq.putPageValue("commandSucceeded", "invalidlogin");
+				return;
+			}
 			if (user == null && templogincode != null) // Allow guest user?
 			{
 				String allow = inReq.getPage().get("allowguestregistration");
@@ -658,24 +663,11 @@ public class AdminModule extends BaseMediaModule
 					String groupid = inReq.getPage().get("autologingroup");
 					user = userManager.checkForNewUser(email, templogincode, groupid);
 				}
-
-				// if (groupname != null)
-				// {
-				// //we dont want to save the real password since it might be NT based
-				// String tmppassword = new PasswordGenerator().generate();
-				// user = userManager.createGuestUser(account, tmppassword, groupname);
-				// log.info("Username not found. Creating guest user.");
-				// }
 			}
-			if (password == null)
-			{
-				password = entermediakey;
-			}
-
-			if (password == null && templogincode == null)
+			if (templogincode == null)
 			{
 				inReq.putPageValue("oe-exception", "No credentials provided");
-				log.info(" Password cannot be blank ");
+				log.info(" Login code cannot be blank ");
 				inReq.putPageValue("commandSucceeded", "nopassword");
 				return;
 			}
@@ -686,7 +678,7 @@ public class AdminModule extends BaseMediaModule
 				{
 					log.info("Checking server for user " + server);
 					String groupid = inReq.getPage().get("autologingroup");
-					user = userManager.createGuestUser(account, null, groupid);
+					user = userManager.createGuestUser(account, groupid);
 					user.setEnabled(true);
 				}
 				else
@@ -698,7 +690,7 @@ public class AdminModule extends BaseMediaModule
 					return;
 				}
 			}
-			AuthenticationRequest aReq = userManager.createAuthenticationRequest(inReq, password, user);
+			AuthenticationRequest aReq = userManager.createAuthenticationRequest(inReq, user);
 
 			aReq.putProperty("templogincode", templogincode);
 
@@ -707,6 +699,34 @@ public class AdminModule extends BaseMediaModule
 				user.setVirtual(false);
 				userManager.saveUser(user);
 				inReq.putPageValue("commandSucceeded", "ok");
+				if (inReq.getRequestParameter("publickey") != null || "apppassword".equals(inReq.getRequestParameter("keytype")))
+				{
+					// A code login can register a key in the same call, so the client never needs the code again.
+					// Failures are reported as key_error; the login itself still succeeded.
+					Data key = getStringEncryption().createUserKey(inReq, user);
+					if (key != null)
+					{
+						if ("publickey".equals(key.get("keytype")))
+						{
+							getStringEncryption().mintKeyToken(inReq, user, key);
+						}
+						else
+						{
+							inReq.putPageValue("key_id", key.getId()); // the app password itself is in page value "apppassword"
+						}
+					}
+					else
+					{
+						inReq.putPageValue("key_error", inReq.getPageValue("oauth_error_description"));
+						inReq.removePageValue("oauth_error");
+						inReq.removePageValue("oauth_error_description");
+						inReq.putPageValue("commandSucceeded", "ok");
+						if (inReq.getResponse() != null)
+						{
+							inReq.getResponse().setStatus(HttpServletResponse.SC_OK);
+						}
+					}
+				}
 			}
 			else
 			{
@@ -727,66 +747,9 @@ public class AdminModule extends BaseMediaModule
 		}
 	}
 
-	// TODO: Remove this, its duplicates login
-	public boolean authenticate(WebPageRequest inReq) throws Exception
-	{
-		String account = inReq.getRequestParameter("id");
-		String email = inReq.getRequestParameter("email");
-
-		if (Boolean.parseBoolean(inReq.findValue("forcelowercaseusername")))
-		{
-			account = account.toLowerCase();
-		}
-		String password = inReq.getRequestParameter("password");
-		UserManager userManager = getUserManager(inReq);
-		User user = null;
-		if (account != null)
-		{
-			user = userManager.getUser(account);
-		}
-		else if (email != null)
-		{
-			userManager.getUserByEmail(email);
-		}
-		Boolean ok = false;
-		if (user != null)
-		{
-			AuthenticationRequest aReq = userManager.createAuthenticationRequest(inReq, password, user);
-
-			String templogincode = inReq.getRequestParameter("templogincode");
-			aReq.putProperty("templogincode", templogincode);
-
-			if (userManager.authenticate(aReq))
-			{
-				ok = true;
-				String md5 = getCookieEncryption().getPasswordMd5(user.getPassword());
-				String value = user.getUserName() + "md542" + md5;
-				inReq.putPageValue("entermediakey", value); // TODO: Remove this, its slow
-				inReq.putSessionValue(aReq.getCatalogId() + "user", user);
-				inReq.putPageValue("user", user);
-				inReq.putPageValue("commandSucceeded", "ok");
-			}
-			else
-			{
-				inReq.putPageValue("oe-exception", "Invalid Login");
-				inReq.putPageValue("commandSucceeded", "invalidlogin");
-			}
-		}
-		else
-		{
-			log.info("No such user" + account);
-			inReq.putPageValue("commandSucceeded", "nouser");
-			// String catalogid =user.get("catalogid");
-			// inReq.putSessionValue(catalogid + "user", null);
-		}
-
-		inReq.putPageValue("id", account);
-		inReq.putPageValue("authenticated", ok);
-		return ok;
-
-	}
-
-	// OAuth2-style token endpoint for first-party clients (grant_type=password / refresh_token)
+	// OAuth2-style token endpoint. grant_type=key signs in with a registered key; grant_type=otp
+	// redeems an emailed
+	// code and registers the caller's public key in the same call. Both return a one week Bearer token.
 	public void oauthToken(WebPageRequest inReq) throws Exception
 	{
 		String grantType = inReq.getRequestParameter("grant_type");
@@ -798,14 +761,25 @@ public class AdminModule extends BaseMediaModule
 			String email = inReq.getRequestParameter("email");
 			String code = inReq.getRequestParameter("code");
 
-			if (email == null || code == null)
+			String pubKey = inReq.getRequestParameter("publickey");
+			if (email == null || code == null || pubKey == null)
 			{
-				putOauthError(inReq, "invalid_request", "email and code are required");
+				putOauthError(inReq, "invalid_request", "email, code and publickey are required");
 				log.info("Missing parameters " + email + " and " + code);
 				return;
 			}
 
 			User user = userManager.getUserByEmail(email);
+			if (user == null)
+			{
+				boolean allowguestregistration = Boolean.parseBoolean(inReq.findPathValue("allowguestregistration"));
+				if (allowguestregistration)
+				{
+					String groupid = inReq.getPage().get("autologingroup");
+					user = userManager.checkForNewUser(email, code, groupid);
+				}
+			}
+
 			if (user == null || !user.isEnabled())
 			{
 				putOauthError(inReq, "invalid_grant", "Invalid or expired code");
@@ -813,24 +787,39 @@ public class AdminModule extends BaseMediaModule
 				return;
 			}
 
-			AuthenticationRequest aReq = userManager.createAuthenticationRequest(inReq, null, user);
+			AuthenticationRequest aReq = userManager.createAuthenticationRequest(inReq, user);
 			aReq.putProperty("templogincode", code);
 
 			boolean success = loginAndRedirect(aReq, inReq);
 
 			if (success)
 			{
-				mintTokens(inReq, user);
+				Data key = getStringEncryption().createUserKey(inReq, user);
+				if (key == null)
+				{
+					return; // error already reported
+				}
+				getStringEncryption().mintKeyToken(inReq, user, key);
 				boolean firebaseenabled = Boolean.parseBoolean(inReq.getRequestParameter("firebaseenabled"));
 				if (firebaseenabled)
 				{
 					GoogleManager googleManager = (GoogleManager) getMediaArchive(inReq).getBean("googleManager");
-					googleManager.createFireBaseUser(user);
+					try
+					{
+						googleManager.createFireBaseUser(user);
+					}
+					catch (OpenEditException ex)
+					{
+						inReq.putPageValue("error", ex.getMessage());
+					}
 
 					String firebasepassword = user.get("firebasepassword");
 					if (firebasepassword == null)
 					{
-						inReq.putPageValue("error", "Failed to set up Firebase");
+						if (inReq.getPageValue("error") == null)
+						{
+							inReq.putPageValue("error", "Failed to set up Firebase");
+						}
 					}
 					else
 					{
@@ -876,19 +865,175 @@ public class AdminModule extends BaseMediaModule
 			}
 			else
 			{
-				putOauthError(inReq, "invalid_grant", "Invalid or expired refresh token");
-				log.info("Invalid or expired refresh token " + refreshToken + " for user " + (user == null ? "null" : user.getUserName()));
+				putOauthError(inReq, "invalid_grant", "Invalid or expired code");
+			}
+		}
+		else if ("key".equals(grantType))
+		{
+			// Public/private key grant (like SSH). The client registered a public key (Admin.registerKey) and
+			// keeps
+			// the private one. It signs "{username}\n{key_id}\n{timestamp}\n{nonce}" and gets a one week bearer
+			// token.
+			// Browsers add createsession=true to also start a server session for page requests.
+			String username = inReq.getRequestParameter("username");
+			String keyid = inReq.getRequestParameter("key_id");
+			String timestamp = inReq.getRequestParameter("timestamp");
+			String nonce = inReq.getRequestParameter("nonce");
+			String signature = inReq.getRequestParameter("signature");
+
+			if (username == null || keyid == null || timestamp == null || nonce == null || signature == null)
+			{
+				putOauthError(inReq, "invalid_request", "username, key_id, timestamp, nonce and signature are required");
 				return;
+			}
+
+			if (EmeServerAccountManager.ROOT_SERVER_USER.equals(username))
+			{
+				// Child server: the root signs in as "rootserver" with the key in the rootserverkey setting.
+				// Sync the user and key first so a changed setting takes effect without another step.
+				String catalogid = getMediaArchive(inReq).getCatalogId();
+				((EmeServerAccountManager) getModuleManager().getBean(catalogid, "emeServerAccountManager")).ensureRootServerAccount();
+			}
+			Searcher keys = getSearcherManager().getSearcher("system", "userkey");
+			Data key = (Data) keys.searchById(keyid);
+			User user = userManager.getUser(username);
+			StringEncryption encryption = userManager.getStringEncryption();
+			// Same error for every failure: do not leak which part was wrong
+			if (key == null || user == null || !user.isEnabled() || !Boolean.parseBoolean(key.get("enabled")) || !username.equals(key.get("userid"))
+				|| !encryption.verifyKeyLogin(username, keyid, key.get("publickey"), timestamp, nonce, signature))
+			{
+				sendAuthError(inReq);
+				log.info("Invalid key login for " + username);
+				return;
+			}
+
+			key.setValue("lastused", new Date());
+			keys.saveData(key);
+			getStringEncryption().mintKeyToken(inReq, user, key);
+			if (Boolean.parseBoolean(inReq.getRequestParameter("createsession")))
+			{
+				startSession(inReq, user);
 			}
 		}
 		else
 		{
-			putOauthError(inReq, "unsupported_grant_type", "grant_type must be 'password', 'otp', or 'refresh_token'");
+			putOauthError(inReq, "unsupported_grant_type", "grant_type must be 'otp' or 'key'");
 			log.info("Unsupported grant_type " + grantType);
+		}
+	}
+
+	public void oauthTokenRemote(WebPageRequest inReq) throws Exception
+	{
+		// The user's key is registered on the root server (remoteemerauthserver, e.g. eme.world), not here.
+		// The client signs a fresh grant_type=key login exactly as for the root's token.json and posts it
+		// here
+		// (form or JSON). We forward it to the root, trust the user it returns, and start a session on this
+		// server.
+		String[] names = {"username", "key_id", "timestamp", "nonce", "signature"};
+		Map<String, String> fields = new HashMap<String, String>();
+		fields.put("grant_type", "key"); // createsession is deliberately not forwarded: the session belongs here
+		for (String name : names)
+		{
+			String value = inReq.getRequestParameter(name);
+			if (value == null || value.isEmpty())
+			{
+				putOauthError(inReq, "invalid_request", "username, key_id, timestamp, nonce and signature are required");
+				return;
+			}
+			fields.put(name, value);
+		}
+
+		MediaArchive archive = getMediaArchive(inReq);
+
+		// Base URL of the root's mediadb app, e.g. https://eme.world/site/mediadb
+		String remoteEmeAuthServer = archive.getCatalogSettingValue("remoteemerauthserver");
+		if (remoteEmeAuthServer == null || remoteEmeAuthServer.trim().isEmpty())
+		{
+			putOauthError(inReq, "invalid_request", "remoteemerauthserver is not configured");
+			return;
+		}
+		remoteEmeAuthServer = remoteEmeAuthServer.trim().replaceAll("/+$", "");
+
+		HttpSharedConnection client = new HttpSharedConnection();
+		CloseableHttpResponse resp = null;
+		Map userJson = null;
+		JSONObject json = null;
+		try
+		{
+			resp = client.sharedPost(remoteEmeAuthServer + "/site/mediadb/services/authentication/token.json", fields);
+			int status = resp.getStatusLine().getStatusCode();
+			if (status != 200)
+			{
+				putOauthError(inReq, "invalid_grant", "Root server rejected the login (" + status + ")");
+				log.info("Remote key login for " + fields.get("username") + " rejected by " + remoteEmeAuthServer + " with " + status);
+				return;
+			}
+			json = client.parseMap(resp);
+			if (json != null && json.get("user") instanceof Map)
+			{
+				userJson = (Map) json.get("user");
+			}
+		}
+		catch (Exception ex)
+		{
+			putOauthError(inReq, "server_error", "Could not reach the root server");
+			log.error("Remote key login failed against " + remoteEmeAuthServer, ex);
+			return;
+		}
+		finally
+		{
+			client.release(resp);
+		}
+
+		String userid = userJson == null ? null : (String) userJson.get("id");
+		if (userid == null || userid.isEmpty())
+		{
+			putOauthError(inReq, "invalid_grant", "Root server returned no user");
 			return;
 		}
 
-		log.info("No authentication request created for grant_type " + grantType);
+		UserManager userManager = getUserManager(inReq);
+		User user = userManager.getUser(userid);
+		if (user == null)
+		{
+			user = userManager.createUser(userid);
+			user.setFirstName((String) userJson.get("firstname"));
+			user.setLastName((String) userJson.get("lastname"));
+			user.setValue("screenname", (String) userJson.get("screenname"));
+			user.setEmail((String) userJson.get("email"));
+			user.setEnabled(true);
+			userManager.saveUser(user);
+		}
+		else if (!user.isEnabled())
+		{
+			putOauthError(inReq, "invalid_grant", "User is disabled on this server");
+			return;
+		}
+
+		if (json != null && json.get("publickey") != null)
+		{
+			String publickey = (String) json.get("publickey");
+			String keyId = (String) json.get("key_id");
+			Searcher keys = archive.getSearcherManager().getSearcher("system", "userkey");
+			Data key = (Data) keys.searchById(keyId);
+			if (key == null)
+			{
+				key = keys.createNewData();
+				key.setId(keyId);
+				key.setValue("userid", user.getId());
+				key.setValue("created", new Date());
+			}
+			key.setValue("label", "EME App logging in to " + archive.getCatalogSettingValue("siteroot"));
+			key.setValue("keytype", "publickey");
+			key.setValue("algorithm", getStringEncryption().getPublicKeyAlgorithm(publickey));
+			key.setValue("publickey", publickey);
+			key.setValue("enabled", true);
+			key.setValue("lastused", new Date());
+			keys.saveData(key);
+		}
+
+		startSession(inReq, user);
+		inReq.putPageValue("commandSucceeded", "ok");
 	}
 
 	/** Default lifetime of an emailed sign-in link; catalog setting loginlinkhours overrides. */
@@ -999,6 +1144,17 @@ public class AdminModule extends BaseMediaModule
 		}
 	}
 
+	protected void sendAuthError(WebPageRequest inReq)
+	{
+		inReq.putPageValue("commandSucceeded", "error");
+		inReq.putPageValue("oauth_error", "Unauthenticated request");
+		inReq.putPageValue("oauth_error_description", "You are not authenticated");
+		if (inReq.getResponse() != null)
+		{
+			inReq.getResponse().setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+		}
+	}
+
 	/**
 	 * @param inUser
 	 * @param inReq
@@ -1027,7 +1183,7 @@ public class AdminModule extends BaseMediaModule
 		{
 			// Save our logged-in user in the session,
 			// because we use it again later
-			if (inAReq.getPassword() != null || inUser.getPassword() != null || inAReq.get("templogincode") != null)
+			if (inAReq.get("templogincode") != null)
 			{
 				if (inUser.isEnabled())
 				{
@@ -1113,7 +1269,6 @@ public class AdminModule extends BaseMediaModule
 			createUserSession(inReq);
 			// user is now logged in
 			log.info("User logged in " + inReq.getUser());
-			savePasswordAsCookie(inUser, inReq);
 
 			String cancelredirect = inReq.findValue("cancelredirect");
 			if (!Boolean.parseBoolean(cancelredirect))
@@ -1151,15 +1306,6 @@ public class AdminModule extends BaseMediaModule
 				inUser.setProperty("failedlogincount", String.valueOf(fails));
 				if (fails >= maxattemps)
 				{
-					{
-						User user = inReq.getUser();
-						if (user != null)
-						{
-							String md5 = getCookieEncryption().getPasswordMd5(user.getPassword());
-							String value = user.getUserName() + "md542" + md5;
-							inReq.putPageValue("entermediakey", value);
-						}
-					}
 					inUser.setEnabled(false);
 				}
 				userManager.saveUser(inUser);
@@ -1173,82 +1319,86 @@ public class AdminModule extends BaseMediaModule
 
 	}
 
-	public void savePasswordAsCookie(WebPageRequest inReq)
+	/**
+	 * Registers a key for the logged in user (or the user proving themselves with an emailed code):
+	 * keytype=publickey (default) uploads a public key, keytype=apppassword makes a secret for tools
+	 * that cannot sign. The app or browser generates its own key pair and uploads only the public half,
+	 * so the private key never leaves the device. Keys do not expire; revoke one with revokeKey.
+	 */
+	public void registerKey(WebPageRequest inReq) throws Exception
 	{
-		User user = getUserSearcher(inReq).getUser(inReq.getUserName());
-		// Latest one
-		savePasswordAsCookie(user, inReq);
-		String catalogid = getUserManager(inReq).getUserSearcher().getCatalogId();
-		inReq.putSessionValue(catalogid + "user", user);
-		inReq.putPageValue("user", user);
-
-	}
-
-	public void savePasswordAsCookie(User user, WebPageRequest inReq) throws OpenEditException
-	{
-		if (user.isVirtual())
+		User user = inReq.getUser();
+		if (user == null && "otp".equals(inReq.getRequestParameter("grant_type")))
 		{
-			log.debug("User is virtual. Not saving cookie");
-			return;
-		}
-		BaseAutoLogin autologin = (BaseAutoLogin) getModuleManager().getBean(inReq.findPathValue("catalogid"), "autoLoginWithCookie");
-		autologin.saveCookieForUser(inReq, user);
-	}
-
-	public void loadEnterMediaKey(WebPageRequest inReq)
-	{
-		String account = inReq.getRequestParameter("id");
-		if (Boolean.parseBoolean(inReq.findValue("forcelowercaseusername")))
-		{
-			account = account.toLowerCase();
-		}
-
-		UserManager userManager = getUserManager(inReq);
-		User user = null;
-
-		String templogincode = inReq.getRequestParameter("templogincode");
-
-		if (templogincode != null)
-		{
-			String allow = inReq.getPage().get("allowguestregistration");
-			if (allow == null)
+			// Emailed code proves who is registering. Request one via services/authentication/sendusercode.json
+			String username = inReq.getRequestParameter("username");
+			String email = inReq.getRequestParameter("email");
+			String code = inReq.getRequestParameter("code");
+			if ((username == null && email == null) || code == null)
 			{
-				log.error("allowguestregistration must be set to login with temp codes");
+				putOauthError(inReq, "invalid_request", "username/email and code are required");
+				return;
 			}
-			else
+			UserManager userManager = getUserManager(inReq);
+			if (username != null)
 			{
-				String email = inReq.getRequestParameter("email");
-				if (email == null)
-				{
-					log.info("No user id or email found " + account);
-					inReq.putPageValue("oe-exception", "No user id or email found");
-					inReq.putPageValue("commandSucceeded", "nouser");
-					return;
-				}
+				user = userManager.getUser(username);
+			}
+			else if (email != null)
+			{
 				user = userManager.getUserByEmail(email);
 			}
-		}
-
-		String password = inReq.getRequestParameter("password");
-		if (user == null && password != null && account != null)
-		{
-			user = userManager.getUser(account);
-		}
-
-		if (user != null)
-		{
-			AuthenticationRequest aReq = userManager.createAuthenticationRequest(inReq, password, user);
-
-			aReq.putProperty("templogincode", templogincode);
-
-			if (userManager.authenticate(aReq))
+			if (user == null || !user.isEnabled())
 			{
-				String md5 = getCookieEncryption().getPasswordMd5(user.getPassword());
-				String value = user.getUserName() + "md542" + md5;
-				inReq.putPageValue("entermediakey", value);
-				inReq.putPageValue("user", user);
+				putOauthError(inReq, "invalid_grant", "Invalid or expired code");
+				return;
+			}
+			AuthenticationRequest aReq = userManager.createAuthenticationRequest(inReq, user);
+			aReq.putProperty("templogincode", code);
+			if (!loginAndRedirect(aReq, inReq))
+			{
+				putOauthError(inReq, "invalid_grant", "Invalid or expired code");
+				return;
 			}
 		}
+		if (user == null)
+		{
+			putOauthError(inReq, "invalid_request", "Login required");
+			return;
+		}
+		if (getStringEncryption().createUserKey(inReq, user) != null)
+		{
+			inReq.putPageValue("commandSucceeded", "ok");
+		}
+	}
+
+	public void listKeys(WebPageRequest inReq)
+	{
+		User user = inReq.getUser();
+		if (user == null)
+		{
+			putOauthError(inReq, "invalid_request", "Login required");
+			return;
+		}
+		Searcher keys = getSearcherManager().getSearcher("system", "userkey");
+		inReq.putPageValue("userkeys", keys.query().exact("userid", user.getId()).sort("createdDown").search().getPageOfHits());
+		inReq.putPageValue("commandSucceeded", "ok");
+	}
+
+	public void revokeKey(WebPageRequest inReq)
+	{
+		User user = inReq.getUser();
+		String keyid = inReq.getRequestParameter("keyid");
+		Searcher keys = getSearcherManager().getSearcher("system", "userkey");
+		Data key = keyid == null ? null : (Data) keys.searchById(keyid);
+		if (user == null || key == null || !user.getId().equals(key.get("userid")))
+		{
+			putOauthError(inReq, "invalid_request", "No such key");
+			return;
+		}
+		key.setValue("enabled", false);
+		keys.saveData(key);
+		inReq.putPageValue("commandSucceeded", "ok");
 	}
 
 	public void logout(WebPageRequest inReq) throws OpenEditException
@@ -1264,6 +1414,18 @@ public class AdminModule extends BaseMediaModule
 		{
 			// this user is already logged out
 			return;
+		}
+		String userkeyid = inReq.getRequestParameter("userkeyid");
+		if (userkeyid != null)
+		{
+			Searcher keys = getSearcherManager().getSearcher("system", "userkey");
+			Data key = (Data) keys.searchById(userkeyid);
+			if (key != null && user.getId().equals(key.get("userid")))
+			{
+				key.setValue("enabled", false);
+				keys.saveData(key);
+				log.info("Revoked key " + userkeyid + " for user " + user.getId());
+			}
 		}
 
 		usermanager.logout(user);
@@ -1288,12 +1450,12 @@ public class AdminModule extends BaseMediaModule
 
 		inReq.removePageValue("user");
 		inReq.removePageValue("userprofile");
-		getCookieEncryption().removeAllCookies(inReq);
-		// String name = getCookieEncryption().createMd5CookieName(inReq);
+		getStringEncryption().removeAllCookies(inReq);
+		// String name = getStringEncryption().createMd5CookieName(inReq);
 
-		// getCookieEncryption().removeCookie(inReq, "eme");
-		// getCookieEncryption().removeCookie(inReq, "entermedia.keyopenedit");
-		// getCookieEncryption().removeCookie(inReq, "JSESSIONID"); // Added this to try and logout of all
+		// getStringEncryption().removeCookie(inReq, "eme");
+		// getStringEncryption().removeCookie(inReq, "entermedia.keyopenedit");
+		// getStringEncryption().removeCookie(inReq, "JSESSIONID"); // Added this to try and logout of all
 		// the sub-domains
 
 		String referrer = inReq.findPathValue("logoutredirect");
@@ -1354,41 +1516,6 @@ public class AdminModule extends BaseMediaModule
 
 		return user;
 
-	}
-
-	protected void quickLogin(WebPageRequest inReq) throws OpenEditException
-	{
-		if (inReq.getUser() == null)
-		{
-			String username = inReq.getRequestParameter("accountname");
-			if (Boolean.parseBoolean(inReq.findValue("forcelowercaseusername")))
-			{
-				username = username.toLowerCase();
-			}
-			String password = inReq.getRequestParameter("password");
-			if (password == null)
-			{
-				password = inReq.getRequestParameter("code");
-				password = getUserManager(inReq).getStringEncryption().decrypt(password);
-			}
-			if (password == null)
-			{
-				return;
-			}
-			User user = getUserManager(inReq).getUser(username);
-			if (user == null)
-			{
-				return;
-			}
-			if (!getUserManager(inReq).authenticate(user, password))
-			{
-				throw new OpenEditException("Did not authenticate: " + username);
-			}
-			else
-			{
-				inReq.setUser(user);
-			}
-		}
 	}
 
 	public void forwardToSecureSocketsLayer(WebPageRequest inReq)
@@ -1612,20 +1739,14 @@ public class AdminModule extends BaseMediaModule
 		redirectToOriginal(inReq);
 	}
 
-	public StringEncryption getCookieEncryption()
+	public StringEncryption getStringEncryption()
 	{
-		// if (fieldCookieEncryption == null)
-		// {
-		// fieldCookieEncryption = new StringEncryption();
-		//// String KEY = "SomeWeirdReallyLongStringYUITYGFNERDF343dfdGDFGSDGGD";
-		//// fieldCookieEncryption.setEncryptionKey(KEY);
-		// }
-		return fieldCookieEncryption;
+		return fieldStringEncryption;
 	}
 
-	public void setCookieEncryption(StringEncryption inCookieEncryption)
+	public void setStringEncryption(StringEncryption inStringEncryption)
 	{
-		fieldCookieEncryption = inCookieEncryption;
+		fieldStringEncryption = inStringEncryption;
 	}
 
 	public void toggleProperty(WebPageRequest inReq) throws Exception
@@ -1777,7 +1898,7 @@ public class AdminModule extends BaseMediaModule
 				getUserManager(inReq).createGroup("guest", "Guest");
 			}
 
-			user = getUserManager(inReq).createGuestUser(null, null, "guest");
+			user = getUserManager(inReq).createGuestUser(null, "guest");
 			String catalogid = getUserManager(inReq).getUserSearcher().getCatalogId();
 			user.setVirtual(true);
 			user.setProperty("catalogid", catalogid);
@@ -1869,55 +1990,32 @@ public class AdminModule extends BaseMediaModule
 
 	public void generateKey(WebPageRequest inReq)
 	{
-
-		String account = inReq.getRequestParameter("accountname");
-		String password = inReq.getRequestParameter("password");
-
-		if (Boolean.parseBoolean(inReq.findValue("forcelowercaseusername")))
+		User user = inReq.getUser();
+		if (user == null)
 		{
-			if (account != null)
-			{
-				account = account.toLowerCase();
-			}
+			inReq.putPageValue("error", "You must be logged in to generate a code");
+			return;
 		}
-		UserManager userManager = getUserManager(inReq);
-
-		User user = userManager.getUser(account);
 		if (user.get("googlesecretkey") != null)
 		{
 			inReq.putPageValue("error", "Sorry, your code has already been generated.  IF you need it reset contact your administrator");
 			return;
 		}
 
-		AuthenticationRequest aReq = getUserManager(inReq).createAuthenticationRequest(inReq, password, user);
-		if (userManager.getAuthenticator().authenticate(aReq))
+		GoogleAuthenticator gAuth = new GoogleAuthenticator();
+		final GoogleAuthenticatorKey key = gAuth.createCredentials();
+		String secret = key.getKey();
+		user.setValue("googlesecretkey", secret);
+		getSearcherManager().getSearcher(getUserManager(inReq).getUserSearcher().getCatalogId(), "user").saveData(user);
+		inReq.putPageValue("googlesecret", secret);
+		String sitename = getMediaArchive(inReq).getCatalogSettingValue("sitename");
+		if (sitename == null)
 		{
-
-			GoogleAuthenticator gAuth = new GoogleAuthenticator();
-			final GoogleAuthenticatorKey key = gAuth.createCredentials();
-			String secret = key.getKey();
-			user.setValue("googlesecretkey", secret);
-			getSearcherManager().getSearcher(aReq.getCatalogId(), "user").saveData(user);
-			inReq.putPageValue("googlesecret", secret);
-			String sitename = getMediaArchive(inReq).getCatalogSettingValue("sitename");
-			// if(sitename == null) {
-			// sitename = inReq.findValue("siteroot");
-			// }
-			// if(sitename == null) {
-			// sitename = inReq.getSiteRoot();
-			// }
-			if (sitename == null)
-			{
-				sitename = "Entermedia";
-			}
-
-			String qr = GoogleAuthenticatorQRGenerator.getOtpAuthURL(sitename, user.getEmail(), key);
-			inReq.putPageValue("qrcode", qr);
+			sitename = "Entermedia";
 		}
-		else
-		{
-			inReq.putPageValue("invalid", "Sorry, couldn't login.  Please try again.");
-		}
+
+		String qr = GoogleAuthenticatorQRGenerator.getOtpAuthURL(sitename, user.getEmail(), key);
+		inReq.putPageValue("qrcode", qr);
 	}
 
 	public void resetKey(WebPageRequest inReq)
@@ -1932,33 +2030,6 @@ public class AdminModule extends BaseMediaModule
 		userManager.saveUser(user);
 		return;
 
-	}
-
-	public void loadTemporaryKey(WebPageRequest inReq)
-	{
-		StringEncryption encoder = getUserManager(inReq).getStringEncryption();
-
-		String foruser = inReq.getRequestParameter("username");
-		if (foruser != null)
-		{
-			Object canUpload = inReq.getPageValue("caneditusersgroups");
-			if (!Boolean.parseBoolean(String.valueOf(canUpload)))
-			{
-				throw new OpenEditException("No permissions to view keys of other users");
-			}
-		}
-		if (foruser == null)
-		{
-			foruser = inReq.getUserName();
-		}
-		User user = getUserManager(inReq).getUser(foruser);
-		String entermediakey = "";
-		if (user != null)
-		{
-			entermediakey = encoder.getTempEnterMediaKey(user);
-		}
-
-		inReq.putPageValue("tempentermediakey", entermediakey);
 	}
 
 	public static String VALID_METHODS = "DELETE, HEAD, GET, OPTIONS, POST, PUT";

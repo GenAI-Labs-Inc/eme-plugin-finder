@@ -7,8 +7,7 @@ import java.util.Iterator;
 import java.util.Map;
 
 import org.entermediadb.ai.assistant.AssistantManager;
-import org.entermediadb.ai.skills.QuestionsSkill;
-import org.entermediadb.ai.skills.SearchingSkill;
+import org.entermediadb.ai.skills.QuestionsConfirmSkill;
 import org.entermediadb.ai.skills.SmartCreatorPlaybackSkill;
 import org.entermediadb.asset.MediaArchive;
 import org.entermediadb.asset.modules.BaseMediaModule;
@@ -34,23 +33,16 @@ public class SmartCreatorModule extends BaseMediaModule
 		return smartCreatorManager;
 	}
 
-	public QuestionsSkill getQuestionsSkill(WebPageRequest inReq)
+	public QuestionsConfirmSkill getQuestionsSkill(WebPageRequest inReq)
 	{
 		String catalogid = inReq.findValue("catalogid");
-		QuestionsSkill questionsManager = (QuestionsSkill) getMediaArchive(catalogid).getBean("questionsSkill");
+		QuestionsConfirmSkill questionsManager = (QuestionsConfirmSkill) getMediaArchive(catalogid).getBean("questionsConfirmSkill");
 		return questionsManager;
-	}
-
-	public SearchingSkill getSearchingSkill(WebPageRequest inReq)
-	{
-		String catalogid = inReq.findValue("catalogid");
-		SearchingSkill searchingManager = (SearchingSkill) getMediaArchive(catalogid).getBean("searchingSkill");
-		return searchingManager;
 	}
 
 	public void loadTutorials(WebPageRequest inReq) throws Exception
 	{
-		Searcher tutorialsearcher = getMediaArchive(inReq).getSearcher("aitutorial");
+		Searcher tutorialsearcher = getMediaArchive(inReq).getSearcher("entitytutorial");
 		HitTracker hits = tutorialsearcher.query().exact("featured", true).search();
 
 		inReq.putPageValue("tutorials", hits);

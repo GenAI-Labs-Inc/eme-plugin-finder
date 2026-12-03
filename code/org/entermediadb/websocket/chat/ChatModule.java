@@ -27,7 +27,6 @@ import java.util.Map;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.entermediadb.ai.AgentContext;
-import org.entermediadb.ai.llm.BaseAgentContext;
 import org.entermediadb.asset.Asset;
 import org.entermediadb.asset.MediaArchive;
 import org.entermediadb.asset.modules.BaseMediaModule;
@@ -61,92 +60,9 @@ public class ChatModule extends BaseMediaModule
 		inReq.putPageValue("chat", chat);
 	}
 
-	/*
-	 * For OI Collective Projects, uses collectiveproject table
-	 * 
-	 */
-
-	public void loadRecentChatsLibraryCollection(WebPageRequest inReq)
-	{
-		MediaArchive archive = getMediaArchive(inReq);
-		String channel = inReq.findValue("channel");
-
-		String collectionid = inReq.getRequestParameter("collectionid");
-		if (collectionid == null)
-		{
-			collectionid = inReq.findValue("collectionid");
-		}
-
-		if (collectionid == null)
-		{
-			Data librarycol = (Data) inReq.getPageValue("librarycol");
-			if (librarycol != null)
-			{
-				collectionid = librarycol.getId();
-			}
-		}
-
-		Searcher topicsearcher = archive.getSearcher("collectiveproject");
-		Data currenttopic = null;
-		if (channel != null)
-		{
-			currenttopic = topicsearcher.query().exact("id", channel).searchOne();
-		}
-		if (currenttopic == null)
-		{
-			currenttopic = topicsearcher.query().match("parentcollectionid", collectionid).sort("name").searchOne();
-		}
-
-		if (currenttopic == null)
-		{
-			currenttopic = topicsearcher.createNewData();
-			currenttopic.setValue("parentcollectionid", collectionid);
-			currenttopic.setName("General");
-			topicsearcher.saveData(currenttopic);
-		}
-
-		inReq.putPageValue("currenttopic", currenttopic);
-		inReq.putPageValue("channel", currenttopic.getId());
-		channel = currenttopic.getId();
-
-		String sortby = inReq.findActionValue("sortorder");
-		if (sortby == null)
-		{
-			sortby = "dateDown";
-		}
-
-		QueryBuilder builder = archive.query("chatterbox");
-
-		if (channel != null)
-		{
-			builder.named("messagesthitracker").exact("channel", channel).sort(sortby);
-		}
-
-		UserProfile prof = inReq.getUserProfile();
-		if (prof != null)
-		{
-			Collection blocked = prof.getValues("blockedusers");
-			if (blocked != null && !blocked.isEmpty())
-			{
-				builder.notgroup("user", blocked);
-			}
-		}
-
-		HitTracker results = builder.search(inReq);
-		if (results != null)
-		{
-			results.setHitsPerPage(20);
-			inReq.putPageValue(results.getHitsName(), results);
-		}
-
-		// loadPageOfChat(inReq);
-
-	}
-
 	public void loadRecentChats(WebPageRequest inReq)
 	{
 
-		// OI Chats using -> loadRecentChatsLibraryCollection()
 		MediaArchive archive = getMediaArchive(inReq);
 
 		Data channel = loadCurrentChannel(inReq);
@@ -572,38 +488,28 @@ public class ChatModule extends BaseMediaModule
 		}
 	}
 
-	// //deprecated? not used?
-	// public LlmConnection loadManager(WebPageRequest inReq)
-	// {
-	// MediaArchive archive = getMediaArchive(inReq);
-	// AssistantManager assistantManager = (AssistantManager)
-	// archive.getBean("assistantManager");
-	//
-	//// String model = inReq.findValue("aimodel");
-	//// if( model == null)
-	//// {
-	//// model = archive.getCatalogSettingValue("ai_default_chat_model");
-	//// }
-	// LlmConnection llmconnection =
-	// assistantManager.getLlmConnection();//(LlmConnection)
-	// archive.getLlmConnection(model);
-	// inReq.putPageValue("gpt", llmconnection); //Deprecated
-	// inReq.putPageValue("llmconnection", llmconnection);
-	// inReq.putPageValue("assistantManager", assistantManager);
-	//
-	// return llmconnection;
-	// }
-
+	/**
+	 * Load existing channel or creates new
+	 * 
+	 * @param inReq
+	 */
 	public void loadChatChannel(WebPageRequest inReq)
 	{
 		MediaArchive archive = getMediaArchive(inReq);
 		Searcher channelsearcher = archive.getSearcher("channel");
 		String channel = inReq.findValue("channel");
+		MultiValued currentchannel = null;
+
 		if (channel == null)
 		{
 			channel = inReq.getRequestParameter("channel");
+
+			currentchannel = (MultiValued) inReq.getPageValue("currentchannel");
+			if (currentchannel != null)
+			{
+				return;
+			}
 		}
-		MultiValued currentchannel = null;
 
 		if (channel != null)
 		{
@@ -614,29 +520,6 @@ public class ChatModule extends BaseMediaModule
 				return;
 			}
 		}
-
-		Data entity = (Data) inReq.getPageValue("entity");
-
-		String entityid = inReq.getRequestParameter("dataid");
-		if (entityid == null)
-		{
-			entityid = inReq.getRequestParameter("entityid");
-		}
-		if (entityid == null)
-		{
-			entityid = inReq.findValue("entityid");
-		}
-		if (entityid == null && entity != null)
-		{
-			entityid = entity.getId();
-		}
-
-		if (entityid == null)
-		{
-			// throw new IllegalArgumentException("dataid is required");
-			log.error("Entity is required");
-		}
-
 		String channeltype = inReq.findValue("channeltype");
 		if (channeltype == null)
 		{
@@ -647,6 +530,37 @@ public class ChatModule extends BaseMediaModule
 		if (channeldatamodule == null)
 		{
 			channeldatamodule = inReq.findValue("module");
+		}
+
+		String entityid = inReq.getRequestParameter("dataid");
+		if (entityid == null)
+		{
+			entityid = inReq.getRequestParameter("entityid");
+		}
+		if (entityid == null)
+		{
+			entityid = inReq.findValue("entityid");
+		}
+
+		if ("librarycollection".equals(channeldatamodule))
+		{
+			Data librarycol = (Data) inReq.getPageValue("librarycol");
+			if (librarycol != null)
+			{
+				entityid = librarycol.getId();
+			}
+		}
+
+		if ("emeprofile".equals(channeldatamodule))
+		{
+			Data emeprofile = (Data) inReq.getPageValue("myemeprofile");
+			entityid = emeprofile.getId();
+		}
+
+		Data entity = (Data) inReq.getPageValue("entity");
+		if (entityid == null && entity != null)
+		{
+			entityid = entity.getId();
 		}
 
 		if (entity == null && entityid != null && channeldatamodule != null)
@@ -798,7 +712,7 @@ public class ChatModule extends BaseMediaModule
 			agentContext = (AgentContext) searcher.query().exact("channel", channelid).searchOne();
 			if (agentContext == null)
 			{
-				agentContext = new BaseAgentContext();
+				agentContext = (AgentContext) getMediaArchive(inReq).getBean("baseAgentContext", false);
 			}
 
 			Data channel = archive.getCachedData("channel", channelid);
@@ -848,6 +762,80 @@ public class ChatModule extends BaseMediaModule
 		}
 	}
 
+	protected MultiValued findExistingChannel(WebPageRequest inReq, Searcher channelsearcher, Data entity, String channeldatamodule, String channeltype)
+	{
+		MultiValued currentchannel = null;
+		if ("agenttutorchat".equals(channeltype))
+		{
+			currentchannel = (MultiValued) channelsearcher.query().exact("dataid", entity).exact("searchtype", channeldatamodule).exact("user", inReq.getUserName()).sort("refreshdateDown").searchOne();
+			return currentchannel;
+		}
+
+		if ("emechatbotvendorchat".equals(channeltype))
+		{
+			// A chatbot visitor keeps one channel per vendor, only their own
+			currentchannel = (MultiValued) channelsearcher.query().exact("dataid", entity).exact("searchtype", channeldatamodule).exact("user", inReq.getUserName()).sort("refreshdateDown").searchOne();
+			return currentchannel;
+		}
+
+		if ("emeteamchat".equals(channeltype) && "librarycollection".equals(channeldatamodule) && entity != null)
+		{
+			// A project's team chat is one persistent channel (web and app share it), not hourly sessions
+			// Todo: add 1 week expiration to create a new channel for the same project
+			currentchannel = (MultiValued) channelsearcher.query().exact("dataid", entity).exact("searchtype", channeldatamodule).sort("refreshdateDown").searchOne();
+			return currentchannel;
+		}
+
+		Calendar now = DateStorageUtil.getStorageUtil().createCalendar();
+		now.add(Calendar.HOUR_OF_DAY, -1);
+
+		// TODO: Add flag for multi user
+		if (entity != null)
+		{
+			boolean isowner = false;
+			if (channeltype.equals("agententitychat"))
+			{
+				isowner = inReq.getUserName().equals(entity.get("owner"));
+				if (isowner)
+				{
+					// Owner of the entity can see all chats
+					currentchannel =
+						(MultiValued) channelsearcher.query().exact("dataid", entity.getId()).exact("searchtype", channeldatamodule).after("refreshdate", now.getTime()).sort("refreshdateDown").searchOne();
+				}
+				else
+				{
+					currentchannel = (MultiValued) channelsearcher.query()
+						.exact("dataid", entity.getId())
+						.exact("searchtype", channeldatamodule)
+						.exact("user", inReq.getUserName())
+						.after("refreshdate", now.getTime())
+						.sort("refreshdateDown")
+						.searchOne();
+				}
+			}
+			else
+			{
+				currentchannel =
+					(MultiValued) channelsearcher.query().exact("dataid", entity.getId()).exact("searchtype", channeldatamodule).after("refreshdate", now.getTime()).sort("refreshdateDown").searchOne();
+			}
+		}
+		else
+		{
+			// By user
+			currentchannel = (MultiValued) channelsearcher.query().exact("user", inReq.getUserName()).missing("dataid").after("refreshdate", now.getTime()).sort("refreshdateDown").searchOne();
+		}
+
+		return currentchannel;
+	}
+
+	public void loadUserChannels(WebPageRequest inReq)
+	{
+		MediaArchive archive = getMediaArchive(inReq);
+		Searcher channelsearcher = archive.getSearcher("channel");
+		Collection channels = channelsearcher.query().exact("user", inReq.getUserName()).sort("refreshdateDown").search();
+		inReq.putPageValue("userchannels", channels);
+	}
+
 	public void createMessage(WebPageRequest inReq)
 	{
 		String channel = inReq.getRequestParameter("channel");
@@ -863,9 +851,9 @@ public class ChatModule extends BaseMediaModule
 	}
 
 	/**
-	 * Returns the server's current VAPID public key so the browser always subscribes with the
-	 * key matching the private key WebPushManager actually signs with, instead of relying on a
-	 * copy hardcoded in JS that can drift if the server key is ever regenerated.
+	 * Returns the server's current VAPID public key so the browser always subscribes with the key
+	 * matching the private key WebPushManager actually signs with, instead of relying on a copy
+	 * hardcoded in JS that can drift if the server key is ever regenerated.
 	 */
 	public void loadPushPublicKey(WebPageRequest inReq) throws Exception
 	{
@@ -874,10 +862,9 @@ public class ChatModule extends BaseMediaModule
 	}
 
 	/**
-	 * Saves (or updates) the calling user's browser push subscription in the "userendpoint"
-	 * table. One record per user, keyed by user id, so a re-subscription overwrites the old
-	 * endpoint instead of creating a duplicate. The user id comes from the session, never
-	 * from the request parameters.
+	 * Saves (or updates) the calling user's browser push subscription in the "userendpoint" table. One
+	 * record per user, keyed by user id, so a re-subscription overwrites the old endpoint instead of
+	 * creating a duplicate. The user id comes from the session, never from the request parameters.
 	 */
 	public void savePushSubscription(WebPageRequest inReq)
 	{
@@ -913,8 +900,8 @@ public class ChatModule extends BaseMediaModule
 	}
 
 	/**
-	 * Removes the calling user's browser push subscription from the "userendpoint" table,
-	 * e.g. when the user unsubscribes in the browser.
+	 * Removes the calling user's browser push subscription from the "userendpoint" table, e.g. when the
+	 * user unsubscribes in the browser.
 	 */
 	public void deletePushSubscription(WebPageRequest inReq)
 	{

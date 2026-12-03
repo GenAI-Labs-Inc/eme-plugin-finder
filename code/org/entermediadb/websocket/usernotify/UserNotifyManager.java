@@ -13,6 +13,7 @@ import org.json.simple.JSONObject;
 import org.openedit.ModuleManager;
 import org.openedit.data.SearcherManager;
 import org.openedit.users.User;
+import org.openedit.users.UserManager;
 import org.openedit.util.StringEncryption;
 
 public class UserNotifyManager
@@ -70,7 +71,7 @@ public class UserNotifyManager
 		{
 			JSONObject authenticated = new JSONObject();
 			authenticated.put("command", "authenticatefail");
-			authenticated.put("reason", "User did not exist");
+			authenticated.put("reason", "Invalid or expired token");
 			inConnection.sendMessage(authenticated);
 			return;
 		}
@@ -112,7 +113,6 @@ public class UserNotifyManager
 
 		JSONObject authenticated = new JSONObject();
 		authenticated.put("command", "authenticated");
-		authenticated.put("entermedia.key", key);
 		inConnection.sendMessage(authenticated);
 	}
 

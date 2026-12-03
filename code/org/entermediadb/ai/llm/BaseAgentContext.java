@@ -12,7 +12,8 @@ import org.entermediadb.ai.AgentContext;
 import org.entermediadb.ai.SkillStatusListener;
 import org.entermediadb.ai.assistant.AiCreation;
 import org.entermediadb.ai.assistant.AiSearch;
-import org.entermediadb.ai.automation.RunningScenario;
+import org.entermediadb.ai.agentjobs.AgentJob;
+import org.entermediadb.ai.agentjobs.AgentJobStep;
 import org.entermediadb.ai.creator.AiSmartCreatorSteps;
 import org.entermediadb.ai.knn.RankedResult;
 import org.entermediadb.scripts.ScriptLogger;
@@ -78,7 +79,7 @@ public class BaseAgentContext extends BaseData implements CatalogEnabled, AgentC
 		getStatusListeners().add(inListener);
 	}
 
-	public void fireStatusStarting(AutomationStep inAutomationStep)
+	public void fireStatusStarting(AgentJobStep inAutomationStep)
 	{
 		for (SkillStatusListener listener : getStatusListeners())
 		{
@@ -87,7 +88,16 @@ public class BaseAgentContext extends BaseData implements CatalogEnabled, AgentC
 	}
 
 	@Override
-	public void fireStatusComplete(AutomationStep inAutomationStep)
+	public void fireStatusUpdate(AgentJobStep inAutomationStep)
+	{
+		for (SkillStatusListener listener : getStatusListeners())
+		{
+			listener.handleStatusUpdate(this, inAutomationStep);
+		}
+	}
+
+	@Override
+	public void fireStatusComplete(AgentJobStep inAutomationStep)
 	{
 		for (SkillStatusListener listener : getStatusListeners())
 		{
@@ -150,19 +160,7 @@ public class BaseAgentContext extends BaseData implements CatalogEnabled, AgentC
 	protected Map<String, Object> context;
 	// JSONObject arguments;
 
-	protected Long fieldWaitTime;
-
 	// TODO: Cache history here for performance
-
-	public Long getWaitTime()
-	{
-		return fieldWaitTime;
-	}
-
-	public void setWaitTime(Long inWaitTime)
-	{
-		fieldWaitTime = inWaitTime;
-	}
 
 	protected UserProfile fieldUserProfile;
 
@@ -170,54 +168,63 @@ public class BaseAgentContext extends BaseData implements CatalogEnabled, AgentC
 
 	protected String fieldCatalogId;
 
-	public RunningScenario getCurrentScenario()
+	public AgentJob getCurrentAgentJob()
 	{
-		RunningScenario scenario = (RunningScenario) getRootContext().getContextValue("currentscenario");
-		return scenario;
+		Object job = getRootContext().getContextValue("currentagentjob");
+		if (job instanceof AgentJob)
+		{
+			return (AgentJob) job;
+		}
+		return null;
 	}
 
-	public void setCurrentScenario(RunningScenario inCurrentScenario)
+	/**
+	 * The agentjob holds the steps being run. It is saved in the context json so chats keep it between
+	 * messages, and "currentscenario" keeps the automationscenario id it was copied from.
+	 */
+	public void setCurrentAgentJob(AgentJob inCurrentAgentJob)
 	{
-		//fieldCurrentScenario = inCurrentScenario;
-		putRoot("currentscenario", inCurrentScenario);
+		putRoot("currentagentjob", inCurrentAgentJob);
 
-		if (inCurrentScenario != null)
+		if (inCurrentAgentJob != null)
 		{
-			setValue("currentscenario", inCurrentScenario.getId());
+			putRoot("currentscenario", inCurrentAgentJob.getScenarioId());
+			setValue("currentscenario", inCurrentAgentJob.getScenarioId());
 		}
 		else
 		{
+			putRoot("currentscenario", null);
 			setValue("currentscenario", null);
 		}
 	}
 
-	protected AutomationStep fieldCurrentAutomationStep;
+	protected AgentJobStep fieldCurrentAgentJobStep;
 
-	public AutomationStep getCurrentAutomationStep()
+	public AgentJobStep getCurrentAgentJobStep()
 	{
-		if (fieldCurrentAutomationStep == null && getParentContext() != null)
+		if (fieldCurrentAgentJobStep == null && getParentContext() != null)
 		{
-			return getParentContext().getCurrentAutomationStep();
+			return getParentContext().getCurrentAgentJobStep();
 		}
-		if( fieldCurrentAutomationStep == null && getCurrentScenario() != null)
+		if (fieldCurrentAgentJobStep == null && getCurrentAgentJob() != null)
 		{
-			Collection<AutomationStep> enabled = getCurrentScenario().getEnabledAgents();
-			if( enabled != null && enabled.size() > 0)
+			Collection<AgentJobStep> enabled = getCurrentAgentJob().getSteps();
+			if (enabled != null && enabled.size() > 0)
 			{
-				fieldCurrentAutomationStep = enabled.iterator().next();
+				fieldCurrentAgentJobStep = enabled.iterator().next();
 			}
 		}
-		return fieldCurrentAutomationStep;
+		return fieldCurrentAgentJobStep;
 	}
 
-	public void setCurrentAutomationStep(AutomationStep inCurrentAutomationStep)
+	public void setCurrentAgentJobStep(AgentJobStep inCurrentAgentJobStep)
 	{
-		fieldCurrentAutomationStep = inCurrentAutomationStep;
-		if (inCurrentAutomationStep != null)
+		fieldCurrentAgentJobStep = inCurrentAgentJobStep;
+		if (inCurrentAgentJobStep != null)
 		{
-			if (inCurrentAutomationStep.getExtraContextValues() != null)
+			if (inCurrentAgentJobStep.getExtraContextValues() != null)
 			{
-				JSONObject json = inCurrentAutomationStep.getExtraContextValues();
+				JSONObject json = inCurrentAgentJobStep.getExtraContextValues();
 				for (Object key : json.keySet())
 				{
 					Object value = json.get(key);
@@ -366,6 +373,7 @@ public class BaseAgentContext extends BaseData implements CatalogEnabled, AgentC
 	}
 
 	/**
+	 * @deprecated use put()
 	 * @param inKey
 	 * @param inValue
 	 */
@@ -374,14 +382,6 @@ public class BaseAgentContext extends BaseData implements CatalogEnabled, AgentC
 		put(inKey, inValue);
 	}
 
-	public void putAl(Map<String,Object> inMap)
-	{
-		for (String key : inMap.keySet()) 
-		{
-			Object value = inMap.get(key);
-			put(key, value);
-		}
-	}
 	/**
 	 * @deprecated use put instead.
 	 * @param inKey
@@ -413,8 +413,8 @@ public class BaseAgentContext extends BaseData implements CatalogEnabled, AgentC
 		getRootContext().getContext().put(inKey, inValue); // Make sure everyone is updated
 	}
 
-	/**	(non-Javadoc)
-	 * @deprecated use put
+	/**
+	 * @deprecated use putAll
 	 * @see org.entermediadb.ai.AgentContext#putContextValues(java.util.Map)
 	 */
 	public void putContextValues(Map<String, Object> inValues)
@@ -430,7 +430,6 @@ public class BaseAgentContext extends BaseData implements CatalogEnabled, AgentC
 			put(key, value);
 		}
 	}
-	
 
 	// public JSONObject getArguments() {
 	// return arguments;
@@ -620,10 +619,10 @@ public class BaseAgentContext extends BaseData implements CatalogEnabled, AgentC
 	{
 		LogEntry entry = new LogEntry(inString, inLog);
 		entry.setDate(new Date());
-		if (getCurrentAutomationStep() != null)
+		if (getCurrentAgentJobStep() != null)
 		{
-			entry.setCurrentAutomationStepData(getCurrentAutomationStep().getAutomationStepData());
-			entry.setAgentData(getCurrentAutomationStep().getAgentData());
+			entry.setCurrentAgentJobStepData(getCurrentAgentJobStep().getAgentJobStepData());
+			entry.setAgentData(getCurrentAgentJobStep().getAgentData());
 		}
 		getLogs().add(entry);
 	}

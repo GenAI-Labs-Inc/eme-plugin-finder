@@ -16,17 +16,11 @@ import org.apache.commons.logging.LogFactory;
 import org.entermediadb.ai.AgentContext;
 import org.entermediadb.ai.BaseAiManager;
 import org.entermediadb.ai.ChatMessageContext;
-import org.entermediadb.ai.SkillStatusListener;
+import org.entermediadb.ai.agentjobs.AgentJob;
 import org.entermediadb.ai.automation.AutomationManager;
-import org.entermediadb.ai.automation.RunningScenario;
 import org.entermediadb.ai.classify.EmbeddingManager;
-import org.entermediadb.ai.llm.AutomationStep;
-import org.entermediadb.ai.llm.BaseAgentContext;
-import org.entermediadb.ai.llm.LlmResponse;
 import org.entermediadb.asset.MediaArchive;
-import org.entermediadb.asset.util.JsonUtil;
 import org.entermediadb.find.EntityManager;
-import org.openedit.util.HttpSharedConnection;
 import org.entermediadb.scripts.ScriptLogger;
 import org.entermediadb.util.Inflector;
 import org.entermediadb.websocket.chat.ChatServer;
@@ -46,8 +40,9 @@ import org.openedit.hittracker.HitTracker;
 import org.openedit.profile.UserProfile;
 import org.openedit.users.User;
 import org.openedit.util.DateStorageUtil;
+import org.openedit.util.HttpSharedConnection;
 
-public class AssistantManager extends BaseAiManager implements SkillStatusListener
+public class AssistantManager extends BaseAiManager
 {
 	private static final Log log = LogFactory.getLog(AssistantManager.class);
 
@@ -63,7 +58,7 @@ public class AssistantManager extends BaseAiManager implements SkillStatusListen
 		// TODO: REmove after a while, we checked in one for new installs
 		if (agent == null)
 		{
-			agent = archive.getUserManager().createUser("agent", null);
+			agent = archive.getUserManager().createUser("agent");
 			agent.setFirstName("AI");
 			agent.setLastName("Guide");
 			agent.setValue("screenname", "AI Guide");
@@ -81,8 +76,11 @@ public class AssistantManager extends BaseAiManager implements SkillStatusListen
 		// TODO: Only process one "open" channel at a time. What ever the last one they
 		// clicked on
 
-		HitTracker allchannels =
-			channels.query().orgroup("channeltype", "agentchat,agententitychat,agenttutorchat,emeteamchat,emechat").after("refreshdate", now.getTime()).sort("refreshdateDown").search();
+		HitTracker allchannels = channels.query()
+			// .orgroup("channeltype", "agentchat,agententitychat,agenttutorchat,emeteamchat,emechat")
+			.after("refreshdate", now.getTime())
+			.sort("refreshdateDown")
+			.search();
 
 		Searcher chats = archive.getSearcher("chatterbox");
 		for (Iterator iterator = allchannels.iterator(); iterator.hasNext();)
@@ -179,6 +177,10 @@ public class AssistantManager extends BaseAiManager implements SkillStatusListen
 
 			cache.put("chatMessageContext", inChannel.getId(), chatMessageContext);
 		}
+		else
+		{
+			log.info("existing " + chatMessageContext.hashCode());
+		}
 		if (chatMessageContext.getChannel() == null)
 		{
 
@@ -205,12 +207,12 @@ public class AssistantManager extends BaseAiManager implements SkillStatusListen
 			}
 		}
 
+		// Older chats only saved the scenario id, so copy that scenario into a new agentjob
 		Object currentscenario = chatMessageContext.getContextValue("currentscenario");
-		if (currentscenario instanceof String)
+		if (chatMessageContext.getCurrentAgentJob() == null && currentscenario instanceof String)
 		{
-			RunningScenario running = (RunningScenario) getMediaArchive().getBean("runningscenario", false);
-			running.setId((String) currentscenario);
-			chatMessageContext.setCurrentScenario(running);
+			AgentJob job = getAgentJobManager().importScenario((String) currentscenario, chatMessageContext);
+			chatMessageContext.setCurrentAgentJob(job);
 		}
 
 		return chatMessageContext;
@@ -229,7 +231,7 @@ public class AssistantManager extends BaseAiManager implements SkillStatusListen
 			// hitory?
 			if (agentContext == null)
 			{
-				agentContext = new BaseAgentContext();
+				agentContext = (AgentContext) getMediaArchive().getBean("baseAgentContext",false);
 				Data channel = getMediaArchive().getCachedData("channel", inChannel.getId());
 				if (channel == null)
 				{
@@ -271,18 +273,17 @@ public class AssistantManager extends BaseAiManager implements SkillStatusListen
 			// agentContext.setCurrentScenario(currentscenario);
 
 			String currentScenario = agentContext.get("currentscenario");
-			if (currentScenario != null)
+			if (currentScenario != null && agentContext.getCurrentAgentJob() == null)
 			{
-				RunningScenario running = (RunningScenario) getMediaArchive().getBean("runningscenario", false);;
-				running.setId(currentScenario);
-				agentContext.setCurrentScenario(running);
+				AgentJob job = getAgentJobManager().importScenario(currentScenario, agentContext);
+				agentContext.setCurrentAgentJob(job);
 			}
 
 		}
 		return agentContext;
 	}
 
-	public void respondToChannel(ScriptLogger inLog, Data inChannel, MultiValued usermessage)
+	public void respondToChannel(ScriptLogger inLog, Data inChannel, MultiValued recentmessage)
 	{
 		MediaArchive archive = getMediaArchive();
 
@@ -307,15 +308,24 @@ public class AssistantManager extends BaseAiManager implements SkillStatusListen
 		// String oldstatus = usermessage.get("chatmessagestatus");
 
 		// Update original message processing status
-		usermessage.setValue("chatmessagestatus", "completed");
-		getMediaArchive().saveData("chatterbox", usermessage); // Update the user message again to finish it
+		recentmessage.setValue("chatmessagestatus", "completed");
+		getMediaArchive().saveData("chatterbox", recentmessage); // Update the user message again to finish it
 
-		chatMessageContext.putContextValue("message", usermessage);
+		chatMessageContext.putContextValue("message", recentmessage);
 
 		chatMessageContext.putContextValue("assistant", this);
 
 		// Add new agentmessage
-		MultiValued agentmessage = newAgentMessage(usermessage, chatMessageContext);
+		MultiValued agentmessage = null;
+		if ("system".equals(recentmessage.get("messagetype")))
+		{
+			agentmessage = recentmessage;
+		}
+		else
+		{
+			agentmessage = newAgentMessage(recentmessage, chatMessageContext);
+		}
+
 		chatMessageContext.setAgentMessage(agentmessage);
 		// ChatServer server = (ChatServer) getMediaArchive().getBean("chatServer");
 		// Determine what will need to be processed
@@ -337,20 +347,25 @@ public class AssistantManager extends BaseAiManager implements SkillStatusListen
 			}
 			else
 			{
-				if (chatMessageContext.getCurrentScenario() == null)
+				if (chatMessageContext.getCurrentAgentJob() == null)
 				{
 					log.error("This should never happen");
 					return;
 				}
 			}
-			String functionName = usermessage.get("functionname");
+			String functionName = recentmessage.get("functionname");
+			if (functionName == null || functionName.isEmpty())
+			{
+				// A client that only sends text (the app) continues where the last agent message pointed
+				functionName = findNextFunctionName(inChannel);
+			}
 			if (functionName == null)
 			{
 				log.error("Should we have a function");
 			}
 			if (functionName != null)
 			{
-				execCurrentFunctionFromChat(chatMessageContext, usermessage, functionName);
+				execCurrentFunctionFromChat(chatMessageContext, recentmessage, functionName);
 			}
 		}
 		catch (Exception ex)
@@ -361,11 +376,30 @@ public class AssistantManager extends BaseAiManager implements SkillStatusListen
 		}
 	}
 
-	public MultiValued newAgentMessage(MultiValued usermessage, ChatMessageContext chatMessageContext)
+	/**
+	 * The step the newest agent message in the channel said should handle the next user message
+	 * (its nextfunctionname), or null when no agent message names one. The web chat sends this itself
+	 * with every message (chatterbox.js lookupFunctionName); this covers clients that do not.
+	 */
+	protected String findNextFunctionName(Data inChannel)
+	{
+		Collection<MultiValued> recent = getMediaArchive().query("chatterbox").exact("channel", inChannel.getId()).exact("user", "agent").sort("dateDown").hitsPerPage(10).search();
+		for (MultiValued message : recent)
+		{
+			String next = message.get("nextfunctionname");
+			if (next != null && !next.isEmpty())
+			{
+				return next;
+			}
+		}
+		return null;
+	}
+
+	public MultiValued newAgentMessage(MultiValued recentmessage, ChatMessageContext chatMessageContext)
 	{
 		MultiValued agentmessage = (MultiValued) getMediaArchive().getSearcher("chatterbox").createNewData();
 		agentmessage.setValue("user", "agent");
-		agentmessage.setValue("replytoid", usermessage.getId());
+		agentmessage.setValue("replytoid", recentmessage.getId());
 		agentmessage.setValue("channel", chatMessageContext.getChannel().getId());
 		agentmessage.setValue("date", new Date());
 		agentmessage.setValue("chatmessagestatus", "processing");
@@ -381,7 +415,7 @@ public class AssistantManager extends BaseAiManager implements SkillStatusListen
 		MediaArchive archive = getMediaArchive();
 
 		Data channel = archive.getCachedData("channel", agentmessage.get("channel"));
-		chatMessageContext.putContextValue("channel", channel);
+		chatMessageContext.put("channel", channel);
 
 		// Define alias on emeprofile chats
 		if ("emeprofile".equals(channel.get("searchtype")))
@@ -394,8 +428,8 @@ public class AssistantManager extends BaseAiManager implements SkillStatusListen
 			}
 		}
 
-		chatMessageContext.putContextValue("usermessage", usermessage);
-		chatMessageContext.putContextValue("agentmessage", agentmessage);
+		chatMessageContext.put("usermessage", usermessage);
+		chatMessageContext.put("agentmessage", agentmessage);
 
 		// chatMessageContext.putContextValue("aisearchparams", chatMessageContext.getAiSearchParams() );
 		// // ??
@@ -409,26 +443,21 @@ public class AssistantManager extends BaseAiManager implements SkillStatusListen
 		// ChatMessageContext messageContext = new ChatMessageContext(chatMessageContext);// Needed?
 		chatMessageContext.setAgentMessage(agentmessage);
 		chatMessageContext.setUserMessage(usermessage);
-		chatMessageContext.addStatusListener(this);
 		try
 		{
 			// get the scenerio and run that. Each scenerio will have one or more skills
-			RunningScenario scenerio = chatMessageContext.getCurrentScenario();
-
 			chatMessageContext.setLastResponse(null);
-			scenerio.runProcess(functionName, chatMessageContext);
-
-			// getAutomationManager().runScenario(scenerio.getId(), chatMessageContext);
+			getAgentJobManager().runProcess(chatMessageContext, functionName);
 
 		}
 		catch (HttpException e)
 		{
-			log.error("Error from " + chatMessageContext.getCurrentScenario(), e);
+			log.error("Error from " + chatMessageContext.getCurrentAgentJob(), e);
 			handleError(chatMessageContext, e.getMessage(), e.getErrorcode());
 		}
 		catch (Exception e)
 		{
-			log.error("Error from " + chatMessageContext.getCurrentScenario(), e);
+			log.error("Error from " + chatMessageContext.getCurrentAgentJob(), e);
 			handleError(chatMessageContext, e.getMessage());
 		}
 		// agentmessage.setValue("functionresponse", e.toString());
@@ -758,7 +787,8 @@ public class AssistantManager extends BaseAiManager implements SkillStatusListen
 		// Save a message
 		Data chat = archive.getSearcher("chatterbox").createNewData();
 		chat.setValue("messagetype", "system");
-		chat.setValue("user", inUser);
+		chat.setValue("user", "agent");
+		chat.setValue("useralias", inUser);
 		chat.setValue("date", new Date());
 		chat.setValue("functionname", functionname);
 		chat.setValue("chatmessagestatus", "received");
@@ -1001,13 +1031,13 @@ public class AssistantManager extends BaseAiManager implements SkillStatusListen
 				scenario.setId("smartcreator_" + type);
 
 				// save isrunning="false" isvisible="true" ordering="50" scenarioicon="broadcast" enabled="true"
-				// connectedtop="chatlabel"
+				// connectedtop="entity_chat"
 				scenario.setValue("enabled", true);
 				scenario.setValue("isvisible", true);
 				scenario.setValue("scenarioicon", "broadcast");
 				scenario.setValue("isrunning", false);
 				scenario.setValue("ordering", 50);
-				scenario.setValue("connectedtop", "chatlabel");
+				scenario.setValue("connectedtop", "entity_chat");
 
 				scenario.setName("Smart Creator for " + module.getName());
 				tosave.add(scenario);

@@ -2,7 +2,7 @@ package org.entermediadb.ai.skills;
 
 import org.entermediadb.ai.AgentContext;
 import org.entermediadb.ai.TutorMessageContext;
-import org.entermediadb.ai.llm.AutomationStep;
+import org.entermediadb.ai.agentjobs.AgentJobStep;
 import org.entermediadb.ai.llm.LlmConnection;
 import org.entermediadb.ai.llm.LlmResponse;
 import org.openedit.Data;
@@ -16,12 +16,14 @@ public class AdaptiveTutorialWelcomeSkill extends AdaptiveTutorialBaseSkill
 	{
 		TutorMessageContext tutorMessageContext = (TutorMessageContext) inAgentContext;
 
-		String channelid = tutorMessageContext.getChannel().getId();
-		HitTracker messages = getMediaArchive().query("chatterbox").exact("channel", channelid).not("messagetype", "system").search();
-		if (messages.size() > 0)
-		{
-			return;
-		}
+		// String channelid = tutorMessageContext.getChannel().getId();
+		// HitTracker messages = getMediaArchive().query("chatterbox").exact("channel",
+		// channelid).not("messagetype", "system").search();
+
+		// if (messages.size() > 0)
+		// {
+		// return;
+		// }
 
 		String tutorialid = null;
 
@@ -52,7 +54,7 @@ public class AdaptiveTutorialWelcomeSkill extends AdaptiveTutorialBaseSkill
 		tutorMessageContext.putContextValue("componentid", null);
 		tutorMessageContext.putContextValue("messagerendertype", "welcome");
 
-		AutomationStep skillEnabled = tutorMessageContext.getCurrentAutomationStep();
+		AgentJobStep skillEnabled = tutorMessageContext.getCurrentAgentJobStep();
 		tutorMessageContext.fireStatusComplete(skillEnabled);
 	}
 

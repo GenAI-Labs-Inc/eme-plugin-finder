@@ -118,7 +118,7 @@ public class ElasticListSearcher extends BaseElasticSearcher implements Reloadab
 
 			return data;
 		}
-		return (Data) getModuleManager().getBean(getNewDataName());
+		return (Data) getModuleManager().getBean(getCatalogId(), getNewDataName(), false);
 	}
 
 	public synchronized void reindexXml() throws OpenEditException
@@ -156,8 +156,10 @@ public class ElasticListSearcher extends BaseElasticSearcher implements Reloadab
 			ScriptLogger logger = new ScriptLogger();
 			csvimporter.setLog(logger);
 			csvimporter.setMakeId(false);
+			csvimporter.setLookUpLists(false);
 			//csvimporter.setNewdDetailPrefix("user"); //In case new ids come in
 			csvimporter.importData();
+			clearIndex();
 		}
 
 
@@ -271,10 +273,16 @@ public class ElasticListSearcher extends BaseElasticSearcher implements Reloadab
 	@Override
 	public boolean initialize()
 	{
+		
 		if (!tableExists())
 		{
+			super.initialize();
 			reindexXml();
 			return true;
+		}
+		else
+		{
+			super.initialize();
 		}
 		return false;
 	}

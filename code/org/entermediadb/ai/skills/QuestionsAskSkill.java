@@ -11,7 +11,7 @@ import org.entermediadb.ai.Schema;
 import org.entermediadb.ai.assistant.AssistantManager;
 import org.entermediadb.ai.assistant.GuideStatus;
 import org.entermediadb.ai.classify.EmbeddingManager;
-import org.entermediadb.ai.llm.AutomationStep;
+import org.entermediadb.ai.agentjobs.AgentJobStep;
 import org.entermediadb.ai.llm.LlmConnection;
 import org.entermediadb.ai.llm.LlmResponse;
 import org.entermediadb.asset.Asset;
@@ -33,7 +33,16 @@ public class QuestionsAskSkill extends BaseSkill
 		MultiValued inAgentMessage = messageContext.getAgentMessage();
 
 		MultiValued usermessage = (MultiValued) getMediaArchive().getCachedData("chatterbox", inAgentMessage.get("replytoid"));
-		String query = usermessage.get("message");
+
+		String query = null;
+		if (usermessage != null)
+		{
+			query = usermessage.get("message");
+		}
+		else 
+		{
+			query = (String) messageContext.getParentContext().getContextValue("userquery");
+		}
 
 		// Make sure they have already picked the documents
 		String entiyid = messageContext.get("entityid");
@@ -67,8 +76,7 @@ public class QuestionsAskSkill extends BaseSkill
 				}
 
 				messageContext.setLastResponse(response);
-				messageContext.setWaitTime(null);
-				AutomationStep skillEnabled = messageContext.getCurrentAutomationStep();
+				AgentJobStep skillEnabled = messageContext.getCurrentAgentJobStep();
 				messageContext.fireStatusComplete(skillEnabled);
 				return;
 			}

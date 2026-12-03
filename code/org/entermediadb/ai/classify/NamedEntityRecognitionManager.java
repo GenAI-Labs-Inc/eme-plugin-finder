@@ -38,8 +38,8 @@ public class NamedEntityRecognitionManager extends ClassifyManager
 	{
 		Collection<PropertyDetail> autocreatefields = getMediaArchive().getSearcher(inModuleId).getPropertyDetails().findAiAutoCreatedProperties();
 
-		// TODO: Load the right AutomationStep and config for this context
-		MultiValued inConfig = inContext.getCurrentAutomationStep().getAgentData();
+		// TODO: Load the right AgentJobStep and config for this context
+		MultiValued inConfig = inContext.getCurrentAgentJobStep().getAgentData();
 		// Validate tables
 		if (autocreatefields.isEmpty())
 		{
@@ -54,7 +54,7 @@ public class NamedEntityRecognitionManager extends ClassifyManager
 			return;
 		}
 
-		AgentContext agentcontext = new BaseAgentContext();
+		AgentContext agentcontext = (AgentContext) getMediaArchive().getBean("baseAgentContext", false);;
 		agentcontext.put("data", inData);
 		agentcontext.put("fieldparams", inConfig);
 
