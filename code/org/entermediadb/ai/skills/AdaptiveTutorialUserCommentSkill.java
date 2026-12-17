@@ -1089,7 +1089,7 @@ public class AdaptiveTutorialUserCommentSkill extends AdaptiveTutorialBaseSkill
 
 	/**
 	 * TestU IRIS tab: the reference documents of every tutorial of every topic the learner may see,
-	 * with inTopicOfDoc filled (doc id to topic name) and inOverview set to one line naming the
+	 * plus the org library's, with inTopicOfDoc filled (doc id to topic name) and inOverview set to one line naming the
 	 * topics, their tutorials and section headings (the tab's lesson context, for "qué temas tienes").
 	 */
 	protected Collection<MultiValued> learnerDocuments(org.openedit.profile.UserProfile inProfile, Map<String, String> inTopicOfDoc, StringBuilder inOverview)
@@ -1122,9 +1122,10 @@ public class AdaptiveTutorialUserCommentSkill extends AdaptiveTutorialBaseSkill
 					line.append(' ').append(s.getName()).append(';');
 				}
 			}
-			docs = getMediaArchive().query("entityasset").orgroup("entitytutorial", topicOfTutorial.keySet()).search();
-			for (MultiValued doc : docs)
+			for (Object o : getMediaArchive().query("entityasset").orgroup("entitytutorial", topicOfTutorial.keySet()).search())
 			{
+				MultiValued doc = (MultiValued) o;
+				docs.add(doc);
 				for (String t : doc.getValues("entitytutorial"))
 				{
 					if (topicOfTutorial.containsKey(t))
@@ -1132,6 +1133,19 @@ public class AdaptiveTutorialUserCommentSkill extends AdaptiveTutorialBaseSkill
 						inTopicOfDoc.put(doc.getId(), topicOfTutorial.get(t));
 					}
 				}
+			}
+		}
+		// The org library: documents in a library collection (entityasset.librarycollection), cited
+		// like any other even when no tutorial uses them. No topic label, they belong to the company.
+		// ponytail: every library document for every learner; librarycollectionSearchSecurity needs a
+		// request this skill has not. Filter by collection when a library holds restricted documents.
+		java.util.Set<String> seen = new java.util.HashSet<String>(inTopicOfDoc.keySet());
+		for (Object o : getMediaArchive().query("entityasset").exists("librarycollection").search())
+		{
+			MultiValued doc = (MultiValued) o;
+			if (seen.add(doc.getId()))
+			{
+				docs.add(doc);
 			}
 		}
 		if (!topicnames.isEmpty())
@@ -1326,8 +1340,9 @@ public class AdaptiveTutorialUserCommentSkill extends AdaptiveTutorialBaseSkill
 					continue;
 				}
 			}
-			// A past not-found reply made the model repeat it even with excerpts in hand.
-			if (text.endsWith("null") || text.endsWith("No content available") || text.startsWith("Tutor: No lo encuentro en las fuentes"))
+			// A past not-found reply made the model repeat it even with excerpts in hand. The strict/refer
+			// opener of testu_tutor_nosource counts too; the opinion one carries an explanation, it stays.
+			if (text.endsWith("null") || text.endsWith("No content available") || text.startsWith("Tutor: No lo encuentro en las fuentes") || text.startsWith("Tutor: No encontré esto en los documentos de la empresa, así que no puedo"))
 			{
 				continue;
 			}
