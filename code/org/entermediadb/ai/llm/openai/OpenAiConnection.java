@@ -398,6 +398,12 @@ public class OpenAiConnection extends BaseLlmConnection implements CatalogEnable
 		{
 			inRequest.put("reasoning_effort", "low");
 		}
+		// Templates say thinking off as "none" (llamat's template rejects enable_thinking since
+		// 2026-12-18); gpt-oss on groq/openrouter only knows low/medium/high.
+		if ("none".equals(inRequest.get("reasoning_effort")))
+		{
+			inRequest.put("reasoning_effort", "low");
+		}
 		inRequest.remove("chat_template_kwargs");
 		inRequest.remove("id_slot");
 	}
