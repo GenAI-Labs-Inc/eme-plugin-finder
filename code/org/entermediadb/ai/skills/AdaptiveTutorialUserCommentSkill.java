@@ -83,7 +83,14 @@ public class AdaptiveTutorialUserCommentSkill extends AdaptiveTutorialBaseSkill
 			tutorialid = null;
 			sectionid = null;
 			orgdocs = learnerDocuments(tutorMessageContext.getUserProfile(), topicOfDoc, overview);
-			tutorMessageContext.putContextValue("topicnames", topicNames(new java.util.LinkedHashSet<String>(topicOfDoc.values())));
+			// The library counts as one more subject: a greeting offered only the topics ("puedes
+			// preguntar sobre derechos humanos o ciberseguridad", 2026-12-21).
+			java.util.Set<String> subjects = new java.util.LinkedHashSet<String>(topicOfDoc.values());
+			if (overview.indexOf("Company library") >= 0)
+			{
+				subjects.add("las políticas y documentos de la empresa");
+			}
+			tutorMessageContext.putContextValue("topicnames", topicNames(subjects));
 		}
 		else
 		{
