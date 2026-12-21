@@ -20,7 +20,7 @@
   <property name="editable">false</property>
 
   <property name="hitsname">hits</property>
-  <property name="allowguestregistration">false</property>
+  <property name="allowguestregistration">true</property>
   <property name="makeversion">false</property>
   <property name="systemfromemailname">EnterMedia</property>
   <property name="shownav">true</property>
@@ -44,6 +44,7 @@
   <path-action name="Admin.loadPermissionFinder"/>
   <path-action name="Admin.allowViewing"/>
   <path-action name="TranslationModule.loadBrowserLanguage"/>
+  <path-action name="FinderModule.loadEmeProfile" />
   <path-action name="FinderModule.loadAppsMenu"/>
   <path-action name="PageValue.loadPageVariable" allowduplicates="true" bean="inflector"/>
 
@@ -71,6 +72,7 @@
   <script defer="true" src="/${applicationid}/components/javascript/minicolors/jquery.minicolors.min.js" id="minicolors"/>
   <style id="minicolors-css" href="/${applicationid}/components/javascript/minicolors/jquery.minicolors.css"/>
   <script src="/${applicationid}/components/xml/detaileditor.js" id="detaileditor"/>
+  <script src="/${applicationid}/components/javascript/emedia/ajax/signedheaders.js" id="signedheaders"/>
   <script src="/${applicationid}/components/javascript/emedia/ajax/runajax.js" id="runajax"/>
   <script src="/${applicationid}/components/javascript/emedia/ajax/emdialog.js" id="emdialog"/>
   <script src="/${applicationid}/components/javascript/emedia/dataentryfields.js" id="dataentryfields"/>
@@ -80,12 +82,12 @@
   <script src="/${applicationid}/components/javascript/emedia/toast.js" id="toast"/>
   <script src="/${applicationid}/components/javascript/emedia/image-editor.js" id="imageditor"/>
   <script src="/${applicationid}/components/chatterbox/chatterbox.js" id="chatterbox"/>
-  
+
   <script defer="true" src="/${applicationid}/components/javascript/twemoji/twemoji.js" id="twemoji"/>
   <script defer="true" src="/${applicationid}/components/javascript/videojs/8.20.0/video.min.js" id="videojs"/>
   <script defer="true" src="/${applicationid}/components/javascript/videojs/8.20.0/videojs-quality-selector.min.js" id="videojs-qs"/>
   <style id="videojs-css" href="/${applicationid}/components/javascript/videojs/8.20.0/video-js.min.css"/>
-  
+
   <script defer="true" src="/${applicationid}/components/javascript/draw2d.min.js" id="smart2d"/>
   <script defer="true" src="/${applicationid}/components/javascript/jszip/jszip.min.js" id="jszip"/>
   <script defer="true" src="/${applicationid}/components/javascript/emedia/smartorganizer.js" id="smartorganizer"/>
@@ -112,21 +114,19 @@
   <script defer="true" src="/${applicationid}/components/javascript/emedia/upload.js" id="upload"/>
   <script defer="true" src="/${applicationid}/components/javascript/emedia/quicksearch.js" id="quicksearch"/>
   <script src="/${applicationid}/components/javascript/emedia/results.js" id="results"/>
-  
+
   <script src="/${applicationid}/components/javascript/emedia/brick.js" id="jquerybrick"/>
   <script src="/${applicationid}/components/javascript/emedia/brickvertical.js" id="jquerybrickvertical"/>
   <script defer="true" src="/${applicationid}/components/javascript/chart/Chart.bundle.js" id="chartjs"/>
   <script src="/${applicationid}/components/javascript/jquery.cuepoint.js" id="jscuepoint"/>
   <script src="/${applicationid}/views/modules/asset/editor/closedcaptions/closedcaptions.js" id="jsclosedcaptions"/>
 
+  <script defer="true" src="/${applicationid}/components/javascript/simpleLightbox/simple-lightbox.jquery.min.js" id="simpleLightbox"/>
+
+  <style id="simpleLightbox-css" href="/${applicationid}/components/javascript/simpleLightbox/simple-lightbox.min.css"/>
+
   <permission name="quicksearch">
     <userprofile name="quicksearch" value="true"/>
-  </permission>
-  <permission name="editasset">
-    <or>
-      <userprofile name="viewsettings" value="true"/>
-      <action name="AssetControlModule.canEditAsset"/>
-    </or>
   </permission>
   <permission name="editentities">
     <or>
@@ -179,7 +179,7 @@
   <permission name="viewsidebarhelp">
     <userprofile name="viewsidebarhelp" value="true"/>
   </permission>
-  
+
   <permission name="viewsettings">
     <userprofile name="viewsettings" value="true"/>
   </permission>

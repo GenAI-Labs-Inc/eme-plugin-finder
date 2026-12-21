@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
+import java.util.UUID;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -58,7 +59,6 @@ import org.openedit.page.Page;
 import org.openedit.repository.ContentItem;
 import org.openedit.users.User;
 import org.openedit.users.UserSearcher;
-import org.openedit.users.authenticate.PasswordGenerator;
 import org.openedit.util.DateStorageUtil;
 import org.openedit.util.ExecutorManager;
 import org.openedit.util.HttpMimeBuilder;
@@ -917,6 +917,15 @@ public class GoogleManager implements CatalogEnabled
 		return queue;
 	}
 
+	/**
+	 * FCM topic every device of a user subscribes to after signing in to Firebase.
+	 * The app builds the same name, keep both in sync. Topics only allow [a-zA-Z0-9-_.~%].
+	 */
+	public static String userTopic(String inUserId)
+	{
+		return "user_" + inUserId.replaceAll("[^a-zA-Z0-9\\-_.~%]", "_");
+	}
+
 	// For Push Notifications
 	public void notifyTopic(final String inChannel, final User inUser, final String inSubject, final String inMessage, final Map inExtraData)
 	{
@@ -1171,7 +1180,7 @@ public class GoogleManager implements CatalogEnabled
 		JSONObject createrequest = new JSONObject();
 		createrequest.put("email", inUser.getEmail());
 
-		String firebasepassword = new PasswordGenerator().generate();
+		String firebasepassword = UUID.randomUUID().toString() + UUID.randomUUID().toString();
 		createrequest.put("password", firebasepassword);
 		createrequest.put("returnSecureToken", true);
 
@@ -1184,7 +1193,7 @@ public class GoogleManager implements CatalogEnabled
 			String returned = getConnection().parseText(createresp);
 
 			log.error("Could not create user in firebase. Please manually delete existing user " + inUser.getEmail() + " " + returned);
-			return;
+			throw new OpenEditException("Could not create Firebase user for " + inUser.getEmail() + ": " + returned);
 		}
 		getConnection().parseMap(createresp);
 

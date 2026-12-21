@@ -8,20 +8,27 @@ import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.entermediadb.ai.AgentContext;
 import org.entermediadb.ai.ChatMessageContext;
-import org.entermediadb.ai.automation.RunningScenario;
+import org.entermediadb.ai.agentjobs.AgentJob;
+import org.entermediadb.ai.agentjobs.AgentJobManager;
 import org.entermediadb.ai.informatics.InformaticsProcessorManager;
 import org.entermediadb.ai.skills.MediaCreationSkill;
-import org.entermediadb.ai.skills.QuestionsSkill;
-import org.entermediadb.ai.skills.SearchingSkill;
+import org.entermediadb.ai.skills.QuestionsConfirmSkill;
+import org.entermediadb.ai.skills.SearchingSemanticSkill;
+import org.entermediadb.ai.skills.SearchingTablesSkill;
+import org.entermediadb.ai.skills.SearchingViewRelatedSkill;
 import org.entermediadb.asset.MediaArchive;
 import org.entermediadb.asset.modules.BaseMediaModule;
 import org.entermediadb.scripts.ScriptLogger;
+import org.entermediadb.websocket.chat.ChatServer;
 import org.entermediadb.workspace.WorkspaceManager;
 import org.openedit.Data;
 import org.openedit.MultiValued;
 import org.openedit.WebPageRequest;
+import org.json.simple.JSONArray;
+import org.json.simple.JSONObject;
 import org.openedit.data.Searcher;
 import org.openedit.hittracker.HitTracker;
+import org.openedit.util.JSONParser;
 
 public class AgentModule extends BaseMediaModule
 {
@@ -41,17 +48,31 @@ public class AgentModule extends BaseMediaModule
 		return creationManager;
 	}
 
-	public QuestionsSkill getQuestionsSkill(WebPageRequest inReq)
+	public QuestionsConfirmSkill getQuestionsSkill(WebPageRequest inReq)
 	{
 		String catalogid = inReq.findValue("catalogid");
-		QuestionsSkill questionsManager = (QuestionsSkill) getMediaArchive(catalogid).getBean("questionsSkill");
+		QuestionsConfirmSkill questionsManager = (QuestionsConfirmSkill) getMediaArchive(catalogid).getBean("questionsConfirmSkill");
 		return questionsManager;
 	}
 
-	public SearchingSkill getSearchingSkill(WebPageRequest inReq)
+	public SearchingTablesSkill getSearchingTablesSkill(WebPageRequest inReq)
 	{
 		String catalogid = inReq.findValue("catalogid");
-		SearchingSkill searchingManager = (SearchingSkill) getMediaArchive(catalogid).getBean("searchingSkill");
+		SearchingTablesSkill searchingManager = (SearchingTablesSkill) getMediaArchive(catalogid).getBean("searchingTablesSkill");
+		return searchingManager;
+	}
+
+	public SearchingSemanticSkill getSearchingSemanticSkill(WebPageRequest inReq)
+	{
+		String catalogid = inReq.findValue("catalogid");
+		SearchingSemanticSkill searchingManager = (SearchingSemanticSkill) getMediaArchive(catalogid).getBean("searchingSemanticSkill");
+		return searchingManager;
+	}
+
+	public SearchingViewRelatedSkill getSearchingViewRelatedSkill(WebPageRequest inReq)
+	{
+		String catalogid = inReq.findValue("catalogid");
+		SearchingViewRelatedSkill searchingManager = (SearchingViewRelatedSkill) getMediaArchive(catalogid).getBean("searchingViewRelatedSkill");
 		return searchingManager;
 	}
 
@@ -59,7 +80,7 @@ public class AgentModule extends BaseMediaModule
 	{
 		AgentContext agentContext = (AgentContext) inReq.getPageValue("agentcontext");
 
-		getSearchingSkill(inReq).searchTables(inReq, agentContext.getAiSearchParams());
+		getSearchingTablesSkill(inReq).searchTables(inReq, agentContext.getAiSearchParams());
 	}
 
 	public void chatAgentSemanticSearch(WebPageRequest inReq) throws Exception
@@ -92,7 +113,7 @@ public class AgentModule extends BaseMediaModule
 
 		if (query != null && !"null".equals(query))
 		{
-			getSearchingSkill(inReq).semanticSearch(inReq);
+			getSearchingSemanticSkill(inReq).semanticSearch(inReq);
 		}
 	}
 
@@ -107,7 +128,7 @@ public class AgentModule extends BaseMediaModule
 
 		if (query != null && !"null".equals(query))
 		{
-			getSearchingSkill(inReq).semanticSearch(inReq);
+			getSearchingSemanticSkill(inReq).semanticSearch(inReq);
 		}
 	}
 
@@ -117,7 +138,7 @@ public class AgentModule extends BaseMediaModule
 		AssistantManager assistant = (AssistantManager) getMediaArchive(inReq).getBean("assistantManager");
 		assistant.addSmartCreatorTypes(log);
 
-		SearchingSkill searchingManager = getSearchingSkill(inReq);
+		SearchingTablesSkill searchingManager = getSearchingTablesSkill(inReq);
 		searchingManager.createPossibleFunctionParameters(log);
 
 		// Add AI functions to mediadb
@@ -135,7 +156,7 @@ public class AgentModule extends BaseMediaModule
 
 	public void loadSearchSuggestions(WebPageRequest inReq) throws Exception
 	{
-		SearchingSkill searching = (SearchingSkill) getMediaArchive(inReq).getBean("searchingSkill");
+		SearchingTablesSkill searching = (SearchingTablesSkill) getMediaArchive(inReq).getBean("searchingTablesSkill");
 		Collection<String> suggestions = searching.makeSearchSuggestions(inReq.getUserProfile());
 		inReq.putPageValue("suggestions", suggestions);
 	}
@@ -182,38 +203,42 @@ public class AgentModule extends BaseMediaModule
 		String currentscenarioid = inReq.getRequestParameter("currentscenario");
 		if (currentscenarioid == null)
 		{
-			if (chatAgentContext.getCurrentScenario() != null)
+			if (chatAgentContext.getCurrentAgentJob() != null)
 			{
-				currentscenarioid = chatAgentContext.getCurrentScenario().getId();
+				currentscenarioid = chatAgentContext.getCurrentAgentJob().getScenarioId();
 			}
 			else
 			{
 				currentscenarioid = inReq.findValue("defaultscenarioid");
 				if (currentscenarioid == null)
 				{
-					currentscenarioid = "chat_detection";
+					currentscenarioid = defaultScenarioFor(channel);
 				}
 			}
 		}
 
 		// See if change of scenario
-		if (chatAgentContext.getCurrentScenario() != null && !currentscenarioid.equals(chatAgentContext.getCurrentScenario().getId()))
+		if (chatAgentContext.getCurrentAgentJob() != null && !currentscenarioid.equals(chatAgentContext.getCurrentAgentJob().getScenarioId()))
 		{
-			chatAgentContext.setCurrentScenario(null);
+			chatAgentContext.setCurrentAgentJob(null);
 		}
-		if (chatAgentContext.getCurrentScenario() == null)
+		if (chatAgentContext.getCurrentAgentJob() == null)
 		{
-			// Scenario changed. Clear the context and start over.
-			RunningScenario running = (RunningScenario) mediaArchive.getBean("runningscenario", false);
-			running.setId(currentscenarioid);
-			chatAgentContext.setCurrentScenario(running);
+			// Scenario changed. Copy the scenario into a new agentjob and start over.
+			AgentJobManager agentJobManager = (AgentJobManager) mediaArchive.getBean("agentJobManager");
+			AgentJob job = agentJobManager.importScenario(currentscenarioid, chatAgentContext);
+			chatAgentContext.setCurrentAgentJob(job);
 			mediaArchive.saveData("agentcontext", chatAgentContext);
+
+			String functionpath = chatAgentContext.getCurrentAgentJob().getScenarioId() + "." + chatAgentContext.getCurrentAgentJobStep().getEnabledId();
+			chatAgentContext.getChannel().setValue("startup_scenario", functionpath);
+			mediaArchive.saveData("channel", chatAgentContext.getChannel());
 
 			firesystemmessage = true;
 
 			if (functionname == null)
 			{
-				functionname = chatAgentContext.getCurrentScenario().getId() + "_welcome";
+				functionname = chatAgentContext.getCurrentAgentJob().getScenarioId() + "_welcome";
 			}
 		}
 		else if (functionname != null)
@@ -252,11 +277,131 @@ public class AgentModule extends BaseMediaModule
 			}
 		}
 
+		saveSubmittedForm(inReq, mediaArchive, channelid, functionname);
+
 		mediaArchive.saveData("agentcontext", chatAgentContext);
 		// TestU local patch: the request's context_* ride on its system message. loadChatContext
 		// replays every message's agentcontextvalues oldest first, so without this the previous
 		// answer's persisted selectedoption/confidence overwrote this request's values.
 		assistantManager.sendSystemMessage(chatAgentContext, inReq.getUserName(), null, functionname, requestcontext.isEmpty() ? null : requestcontext.toJSONString());
+	}
+
+	/**
+	 * A form the agent sent in the chat (a message whose JSON has a "form" list) is posted back here by its submit
+	 * button. Standard parameters: {@code formmessageid} is the id of the form message (the apps send it); without it
+	 * the newest unsubmitted form of the channel that runs the posted {@code functionname} is used. The posted values
+	 * are written into the message's form fields (each field's "value", matched by field name) and the message gets
+	 * {@code "submitted": true}, then it is saved and sent to the clients again, so every client shows what was
+	 * submitted instead of an empty form. Nothing happens when the post is not a form submission.
+	 */
+	protected void saveSubmittedForm(WebPageRequest inReq, MediaArchive inArchive, String inChannelId, String inFunctionName)
+	{
+		String messageid = inReq.getRequestParameter("formmessageid");
+		if (messageid == null && inFunctionName == null)
+		{
+			return;
+		}
+		try
+		{
+			MultiValued formmessage = null;
+			if (messageid != null)
+			{
+				formmessage = (MultiValued) inArchive.getData("chatterbox", messageid);
+				if (formmessage != null && !inChannelId.equals(formmessage.get("channel")))
+				{
+					log.error("Form message " + messageid + " is not in channel " + inChannelId);
+					return;
+				}
+			}
+			else
+			{
+				Collection<MultiValued> recent = inArchive.query("chatterbox").exact("channel", inChannelId).sort("dateDown").hitsPerPage(20).search();
+				for (MultiValued candidate : recent)
+				{
+					JSONObject json = parseFormMessage(candidate);
+					if (json != null && !Boolean.TRUE.equals(json.get("submitted")) && inFunctionName.equals(hiddenValue(json, "functionname")))
+					{
+						formmessage = candidate;
+						break;
+					}
+				}
+			}
+			if (formmessage == null)
+			{
+				return;
+			}
+			JSONObject json = parseFormMessage(formmessage);
+			if (json == null || Boolean.TRUE.equals(json.get("submitted")))
+			{
+				return; // Not a form, or already submitted
+			}
+			for (Object field : (JSONArray) json.get("form"))
+			{
+				JSONObject fieldjson = (JSONObject) field;
+				String name = (String) fieldjson.get("name");
+				String value = name == null ? null : inReq.getRequestParameter(name);
+				if (value != null)
+				{
+					fieldjson.put("value", value);
+				}
+			}
+			json.put("submitted", Boolean.TRUE);
+			formmessage.setValue("message", json.toJSONString());
+			inArchive.saveData("chatterbox", formmessage);
+			ChatServer server = (ChatServer) inArchive.getBean("chatServer");
+			server.broadcastMessage(inArchive.getCatalogId(), formmessage);
+		}
+		catch (Exception ex)
+		{
+			log.error("Could not save the submitted form in channel " + inChannelId, ex);
+		}
+	}
+
+	/** The message's JSON when it has a form, otherwise null */
+	protected JSONObject parseFormMessage(Data inMessage) throws Exception
+	{
+		String text = inMessage.get("message");
+		if (text == null || !text.trim().startsWith("{") || !text.contains("\"form\""))
+		{
+			return null;
+		}
+		Object parsed = new JSONParser().parse(text);
+		if (parsed instanceof JSONObject && ((JSONObject) parsed).get("form") instanceof JSONArray)
+		{
+			return (JSONObject) parsed;
+		}
+		return null;
+	}
+
+	protected String hiddenValue(JSONObject inForm, String inName)
+	{
+		for (Object field : (JSONArray) inForm.get("form"))
+		{
+			JSONObject fieldjson = (JSONObject) field;
+			if (inName.equals(fieldjson.get("name")))
+			{
+				Object value = fieldjson.get("value");
+				return value == null ? null : value.toString();
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Team chats start with the quiet monitor. Entity and EME chats start with their welcome menu.
+	 */
+	protected String defaultScenarioFor(Data inChannel)
+	{
+		String channeltype = inChannel == null ? null : inChannel.get("channeltype");
+		if ("emeteamchat".equals(channeltype))
+		{
+			return "team_chat_monitor";
+		}
+		if ("agententitychat".equals(channeltype))
+		{
+			return "entity_chat_welcome_menu";
+		}
+		return "eme_server_welcome_menu";
 	}
 
 	public AgentContext loadAgentContext(WebPageRequest inReq) throws Exception
@@ -283,9 +428,6 @@ public class AgentModule extends BaseMediaModule
 		inReq.putPageValue("agentcontext", context);
 
 		inReq.setRequestParameter("channel", currentchannel.getId());
-		// inReq.setRequestParameter("toplevelaifunctionid", "auto_detect_welcome");
-		// inReq.setRequestParameter("functionname", "auto_detect_welcome");
-
 		// if( toplevel != null )
 		// {
 		// context.setTopLevelFunctionName(toplevel);
@@ -346,7 +488,7 @@ public class AgentModule extends BaseMediaModule
 		String entityid = inReq.findValue("entityid");
 		String entitymoduleid = inReq.findValue("entitymoduleid");
 
-		Collection<Map> related = getSearchingSkill(inReq).getRelatedRecords(entitymoduleid, entityid);
+		Collection<Map> related = getSearchingViewRelatedSkill(inReq).getRelatedRecords(entitymoduleid, entityid);
 
 		inReq.putPageValue("relatedrecords", related);
 	}
@@ -360,7 +502,7 @@ public class AgentModule extends BaseMediaModule
 		Data recordmodule = getMediaArchive(inReq).getCachedData("module", listid);
 		inReq.putPageValue("recordmodule", recordmodule);
 
-		Collection<Data> recordlist = getSearchingSkill(inReq).getRelatedRecordList(entitymoduleid, entityid, listid);
+		Collection<Data> recordlist = getSearchingViewRelatedSkill(inReq).getRelatedRecordList(entitymoduleid, entityid, listid);
 
 		inReq.putPageValue("recordlist", recordlist);
 	}
@@ -375,7 +517,7 @@ public class AgentModule extends BaseMediaModule
 		Data recordmodule = getMediaArchive(inReq).getCachedData("module", listid);
 		inReq.putPageValue("recordmodule", recordmodule);
 
-		Data record = getSearchingSkill(inReq).getRecord(entitymoduleid, entityid, listid, recordid);
+		Data record = getSearchingViewRelatedSkill(inReq).getRecord(entitymoduleid, entityid, listid, recordid);
 
 		inReq.putPageValue("record", record);
 	}

@@ -22,10 +22,13 @@ import org.entermediadb.asset.AssetUtilities;
 import org.entermediadb.asset.Category;
 import org.entermediadb.asset.MediaArchive;
 import org.entermediadb.asset.util.JsonUtil;
+import org.entermediadb.email.WebEmail;
 import org.entermediadb.users.UserProfileManager;
+import org.entermediadb.websocket.chat.ChatServer;
 import org.openedit.CatalogEnabled;
 import org.openedit.Data;
 import org.openedit.ModuleManager;
+import org.openedit.OpenEditException;
 import org.openedit.MultiValued;
 import org.openedit.WebPageRequest;
 import org.openedit.data.QueryBuilder;
@@ -39,7 +42,6 @@ import org.openedit.hittracker.SearchQuery;
 import org.openedit.hittracker.Term;
 import org.openedit.profile.UserProfile;
 import org.openedit.users.User;
-import org.openedit.users.authenticate.PasswordGenerator;
 import org.openedit.util.DateStorageUtil;
 
 public class ProjectManager implements CatalogEnabled
@@ -192,7 +194,7 @@ public class ProjectManager implements CatalogEnabled
 
 			final List sortorder = array.subList(0, Math.min(array.size(), count));
 			HitTracker allcollections = searcher.query().orgroup("id", sortorder).named("sidebar").search(); // todo:
-																												// Cache?
+			// Cache?
 			List allusercollections = loadUserCollections(inReq, allcollections, inArchive, null);
 
 			// List<Data> sorted = new ArrayList(usercollections);
@@ -1288,7 +1290,7 @@ public class ProjectManager implements CatalogEnabled
 			{
 				collectionquery = getMediaArchive().getSearcher("librarycollection").createSearchQuery();
 
-				String communitytagcategories = inReq.findPathValue("communitytagcategories");
+				String communitytagcategories = inReq.findPathValue("communitytag");
 				if (communitytagcategories != null)
 				{
 					Collection comunities = Arrays.asList(communitytagcategories.split(","));
@@ -1312,68 +1314,55 @@ public class ProjectManager implements CatalogEnabled
 		HitTracker topuploads = null;
 
 		// If we are on a special URL
-		Data communitytag = (Data) inReq.getPageValue("communitytag");
-		if (communitytag != null)
+		/*
+		 * Data communitytag = (Data) inReq.getPageValue("communitytag"); if (communitytag != null) {
+		 * builder.exact("exclusivecontent", false); HitTracker collections = (HitTracker)
+		 * inReq.getPageValue("communityprojects"); if (collections != null && !collections.isEmpty()) {
+		 * builder.orgroup("librarycollection", collections); } else {
+		 * 
+		 * builder.exact("librarycollection", "NONE"); } }
+		 */
+		// else
+		// {
+		if (collectionid != null)
 		{
-			builder.exact("exclusivecontent", false);
-			HitTracker collections = (HitTracker) inReq.getPageValue("communityprojects");
-			if (collections != null && !collections.isEmpty())
+			builder.exact("librarycollection", collectionid);
+			if (collection == null)
 			{
-				builder.orgroup("librarycollection", collections);
+				collection = (LibraryCollection) getMediaArchive().getCachedData("librarycollection", collectionid);
 			}
-			else
+			if (isOnTeam(collection, inReq.getUserName()))
 			{
+				builder.exact("exclusivecontent", false);
+			}
+		}
+		if (!collectionquery.isEmpty())
+		{
+			collectionquery.setHitsPerPage(200);
+			collectionquery.addSortBy("name");
+			log.info("Searching all user posts " + inReq.getPage().getPath() + " " + collectionquery);
+			HitTracker ids = getMediaArchive().getSearcher("librarycollection").search(collectionquery);
 
-				builder.exact("librarycollection", "NONE");
+			SearchQuery orchild = builder.getSearcher().createSearchQuery();
+			if (!ids.isEmpty())
+			{
+				orchild.addOrsGroup("librarycollection", ids.collectValues("id"));
 			}
+			Term fulltext = collectionquery.getTermByDetailId("description");
+			if (fulltext != null)
+			{
+				orchild.setAndTogether(false);
+				orchild.addFreeFormQuery("description", fulltext.getValue()); // (TExt1 or Text2 ) and Collection ID
+			}
+			builder.getQuery().addChildQuery(orchild);
+
+			builder.hitsPerPage(ids.getHitsPerPage());
 		}
 		else
 		{
-			if (collectionid != null)
-			{
-				builder.exact("librarycollection", collectionid);
-				if (collection == null)
-				{
-					collection = (LibraryCollection) getMediaArchive().getCachedData("librarycollection", collectionid);
-				}
-				if (isOnTeam(collection, inReq.getUserName()))
-				{
-					builder.exact("exclusivecontent", false);
-				}
-			}
-			if (!collectionquery.isEmpty())
-			{
-				collectionquery.setHitsPerPage(200);
-				collectionquery.addSortBy("name");
-				log.info("Searching all user posts " + inReq.getPage().getPath() + " " + collectionquery);
-				HitTracker ids = getMediaArchive().getSearcher("librarycollection").search(collectionquery);
-
-				SearchQuery orchild = builder.getSearcher().createSearchQuery();
-				if (!ids.isEmpty())
-				{
-					orchild.addOrsGroup("librarycollection", ids.getPageOfHits());
-				}
-				Term fulltext = collectionquery.getTermByDetailId("description");
-				if (fulltext != null)
-				{
-					orchild.setAndTogether(false);
-					orchild.addFreeFormQuery("description", fulltext.getValue()); // (TExt1 or Text2 ) and Collection ID
-				}
-				builder.getQuery().addChildQuery(orchild);
-
-				builder.hitsPerPage(ids.getHitsPerPage());
-			}
-			else
-			{
-				builder.all();
-			}
+			builder.all();
 		}
-
-		String topic = inReq.getRequestParameter("topic");
-		if (topic != null)
-		{
-			builder.exact("collectiveproject", topic);
-		}
+		// }
 
 		UserProfile prof = inReq.getUserProfile();
 		if (prof != null)
@@ -1388,6 +1377,8 @@ public class ProjectManager implements CatalogEnabled
 		// #if( !$userprofile.containsValue("blockedusers",$upload.owner) )
 
 		topuploads = builder.named("topuploads").sort("entity_dateDown").search(inReq);
+
+		log.info("Top uploads query: " + builder.getQuery());
 
 		String page = inReq.getRequestParameter("page");
 		if (page != null)
@@ -1599,8 +1590,7 @@ public class ProjectManager implements CatalogEnabled
 		User teamuser = archive.getUserManager().getUserByEmail(email);
 		if (teamuser == null)
 		{
-			String password = new PasswordGenerator().generate();
-			teamuser = archive.getUserManager().createUser(null, password);
+			teamuser = archive.getUserManager().createUser(null);
 			teamuser.setFirstName(firstName);
 			teamuser.setLastName(lastName);
 			teamuser.setEmail(email.trim().toLowerCase());
@@ -1626,6 +1616,165 @@ public class ProjectManager implements CatalogEnabled
 		}
 
 		// TODO: send email to new user?
+	}
+
+	/**
+	 * Reads the request and adds the user to the project. Accepts the web form names (dataid,
+	 * email.value, firstName.value, lastName.value) as well as the plain API names (userid, email,
+	 * firstName, lastName). The collectionid is required; addtoteam overrides inDefaultOnTeam when
+	 * present.
+	 * 
+	 * @return the librarycollectionusers record, also put on the request as "subscription"
+	 */
+	public Data addUserToTeam(WebPageRequest inReq, boolean inDefaultOnTeam)
+	{
+		String userid = firstParam(inReq, "userid", "dataid");
+		String email = firstParam(inReq, "email", "email.value");
+		String firstName = firstParam(inReq, "firstName", "firstName.value");
+		String lastName = firstParam(inReq, "lastName", "lastName.value");
+		String addtoteam = inReq.getRequestParameter("addtoteam");
+		boolean onTheTeam = addtoteam == null ? inDefaultOnTeam : Boolean.parseBoolean(addtoteam);
+
+		Data subscription = addUserToTeam(inReq, inReq.getRequestParameter("collectionid"), userid, email, firstName, lastName, onTheTeam);
+		inReq.putPageValue("subscription", subscription);
+		return subscription;
+	}
+
+	private String firstParam(WebPageRequest inReq, String... inNames)
+	{
+		for (String name : inNames)
+		{
+			String value = inReq.getRequestParameter(name);
+			if (value != null && !value.trim().isEmpty())
+			{
+				return value.trim();
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Adds an existing user (inUserId) or a new one by inEmail to a project. New users are created
+	 * without a password; the notification email carries a one-time login link.
+	 * 
+	 * @param inOnTheTeam true to mark the user as a team member, false to only subscribe them
+	 * @return the librarycollectionusers record
+	 */
+	public Data addUserToTeam(WebPageRequest inReq, String inCollectionId, String inUserId, String inEmail, String inFirstName, String inLastName, boolean inOnTheTeam)
+	{
+		MediaArchive archive = getMediaArchive();
+		Data librarycol = inCollectionId == null ? null : archive.getCachedData("librarycollection", inCollectionId);
+		if (librarycol == null)
+		{
+			throw new OpenEditException("Project not found: " + inCollectionId);
+		}
+		String email = inEmail == null ? null : inEmail.trim().toLowerCase();
+		if (email != null && email.isEmpty())
+		{
+			email = null;
+		}
+
+		User teamuser = null;
+		if (inUserId != null && !inUserId.isEmpty())
+		{
+			teamuser = archive.getUserManager().getUser(inUserId);
+		}
+		else if (email != null)
+		{
+			teamuser = archive.getUserManager().getUserByEmail(email);
+			if (teamuser == null)
+			{
+				teamuser = archive.getUserManager().createUser(null);
+				teamuser.setFirstName(inFirstName);
+				teamuser.setLastName(inLastName);
+				teamuser.setEmail(email);
+				teamuser.setEnabled(true);
+				archive.getUserManager().saveUser(teamuser);
+			}
+		}
+		if (teamuser == null)
+		{
+			throw new OpenEditException("User not found");
+		}
+		String teamuserid = teamuser.getId();
+
+		Searcher subscriptions = archive.getSearcher("librarycollectionusers");
+		Data subscription = archive.query("librarycollectionusers").exact("followeruser", teamuserid).exact("collectionid", inCollectionId).searchOne();
+		if (subscription == null)
+		{
+			subscription = subscriptions.createNewData();
+			subscription.setValue("collectionid", inCollectionId);
+			subscription.setValue("followeruser", teamuserid);
+			subscription.setValue("addeddate", new Date());
+			if (inOnTheTeam)
+			{
+				subscription.setValue("ontheteam", true);
+			}
+			subscriptions.saveData(subscription);
+		}
+		else if (inOnTheTeam && !Boolean.parseBoolean(String.valueOf(subscription.getValue("ontheteam"))))
+		{
+			subscription.setValue("ontheteam", true);
+			subscriptions.saveData(subscription);
+		}
+
+		try
+		{
+			sendAddedToTeamEmail(inReq, librarycol, teamuser);
+		}
+		catch (Exception e)
+		{
+			// The member is saved; only the notification failed.
+			log.error("Could not send team email to " + teamuserid, e);
+		}
+		return subscription;
+	}
+
+	protected void sendAddedToTeamEmail(WebPageRequest inReq, Data inCollection, User inTeamUser) throws Exception
+	{
+		MediaArchive archive = getMediaArchive();
+		String apphome = (String) inReq.getPageValue("apphome");
+		String template = apphome + "/theme/emails/collection-add-teammember.html";
+		Data community = archive.getCachedData("communitytag", inCollection.get("communitytag"));
+
+		String siteroot = archive.getCatalogSettingValue("siteroot");
+		if (siteroot == null || siteroot.isEmpty())
+		{
+			siteroot = archive.getCatalogSettingValue("cdn_prefix");
+		}
+
+		WebEmail templatemail = archive.createSystemEmail(inTeamUser, template);
+		String logourl = null;
+		if (community != null)
+		{
+			templatemail.setSubject(community.getName() + ": Added to Team"); // TODO: Translate
+			logourl = community.get("externaldomain") + "/theme/logo.png";
+		}
+		else
+		{
+			templatemail.setSubject("Added to Team " + inCollection.getName()); // TODO: Translate
+			if (siteroot != null)
+			{
+				logourl = siteroot + "/theme/logo.png";
+			}
+		}
+
+		Map objects = new HashMap();
+		// One-time login link (single use, one hour) instead of embedding a key in the email
+		String loginlinktoken =
+			archive.getUserManager().createNewTempLoginLink(inTeamUser.getId(), inTeamUser.getEmail(), inTeamUser.getFirstName(), inTeamUser.getLastName(), inTeamUser.getScreenName());
+		objects.put("loginlinktoken", loginlinktoken);
+		objects.put("loginemail", java.net.URLEncoder.encode(inTeamUser.getEmail(), "UTF-8"));
+		objects.put("user", inReq.getUser());
+		objects.put("teamuser", inTeamUser);
+		objects.put("librarycol", inCollection);
+		objects.put("project", inCollection);
+		objects.put("apphome", apphome);
+		objects.put("applink", inReq.getPageValue("applink"));
+		objects.put("siteroot", siteroot);
+		objects.put("logourl", logourl);
+		objects.put("community", community);
+		templatemail.send(objects);
 	}
 
 	public List getTeamUsers(String collectionid)
@@ -1720,6 +1869,10 @@ public class ProjectManager implements CatalogEnabled
 		HitTracker organizationsuser = getMediaArchive().query("librarycollectionusers").exact("followeruser", inReq.getUserName()).exact("ontheteam", "true").search(inReq);
 		Collection ids = organizationsuser.collectValues("collectionid");
 
+		// Owners count even when they have no team row
+		HitTracker owned = getMediaArchive().query("librarycollection").exact("owner", inReq.getUserName()).search(inReq);
+		ids.addAll(owned.collectValues("id"));
+
 		if (ids.isEmpty())
 		{
 			ids.add("NONE");
@@ -1732,10 +1885,359 @@ public class ProjectManager implements CatalogEnabled
 			.not("organizationstatus", "closed")
 			.not("organizationstatus", "pendingdelete")
 			.sort("name")
-			.search(inReq);
+			.search();
 		hits.setHitsPerPage(100);
 
 		return hits;
+	}
+
+	/** Fields the project owner may change through {@link #updateCollection(WebPageRequest)}. */
+	private static final List<String> OWNER_EDITABLE_FIELDS = Arrays.asList("name", "collectivedescription", "urlname", "collectivetags");
+
+	/**
+	 * Follows or unfollows the project (collectionid) for the signed-in user. Page values:
+	 * subscription, followercount.
+	 */
+	public void toggleFollow(WebPageRequest inReq)
+	{
+		String collectionid = inReq.getRequestParameter("collectionid");
+		if (collectionid == null || inReq.getUser() == null)
+		{
+			return;
+		}
+		MediaArchive archive = getMediaArchive();
+		String userid = inReq.getUser().getId();
+
+		MultiValued subscription = (MultiValued) archive.query("librarycollectionlikes").exact("collectionid", collectionid).exact("followeruser", userid).searchOne();
+		if (subscription != null)
+		{
+			subscription.setValue("enabled", !subscription.getBoolean("enabled"));
+		}
+		else
+		{
+			subscription = (MultiValued) archive.getSearcher("librarycollectionlikes").createNewData();
+			subscription.setValue("collectionid", collectionid);
+			subscription.setValue("followeruser", userid);
+			subscription.setValue("addeddate", new Date());
+			subscription.setValue("enabled", true);
+		}
+		archive.saveData("librarycollectionlikes", subscription);
+
+		inReq.putPageValue("subscription", subscription);
+		inReq.putPageValue("followercount", archive.query("librarycollectionlikes").exact("collectionid", collectionid).exact("enabled", true).search(inReq).size());
+	}
+
+	/**
+	 * JSON API: saves the project's name, description, url slug and tags (field / field.value
+	 * parameters). Only the owner or an administrator may. Puts "updated" on the page, or "error".
+	 */
+	public void updateCollection(WebPageRequest inReq)
+	{
+		MediaArchive archive = getMediaArchive();
+		Data collection = (Data) inReq.getPageValue("librarycol");
+		if (collection == null)
+		{
+			inReq.putPageValue("error", "Project not found");
+			return;
+		}
+		User user = inReq.getUser();
+		boolean isOwner = user != null && user.getId().equals(collection.get("owner"));
+		boolean isAdmin = inReq.getUserProfile().getSettingsRole().getId().equals("administrator");
+		if (!isOwner && !isAdmin)
+		{
+			inReq.putPageValue("error", "Only the project owner can edit its details");
+			return;
+		}
+
+		List<String> fields = new ArrayList<String>();
+		String[] requested = inReq.getRequestParameters("field");
+		if (requested != null)
+		{
+			for (String field : requested)
+			{
+				if (OWNER_EDITABLE_FIELDS.contains(field))
+				{
+					fields.add(field);
+				}
+			}
+		}
+
+		String urlname = inReq.getRequestParameter("urlname.value");
+		if (urlname != null && !urlname.trim().isEmpty())
+		{
+			Data other = archive.query("librarycollection").exact("urlname", urlname.trim()).searchOne();
+			if (other != null && !other.getId().equals(collection.getId()))
+			{
+				inReq.putPageValue("error", "That URL slug is already used by another project");
+				return;
+			}
+		}
+
+		Searcher searcher = archive.getSearcher("librarycollection");
+		searcher.updateData(inReq, fields.toArray(new String[0]), collection);
+		archive.saveData("librarycollection", collection);
+		inReq.putPageValue("updated", collection);
+	}
+
+	/**
+	 * JSON API: changes a team membership (collectionid, memberid = librarycollectionusers id,
+	 * ontheteam true/false, teamroles = comma separated collectiverole ids). Needs the viewsettings
+	 * permission. Puts "member" on the page, or "error".
+	 */
+	public void updateTeamMember(WebPageRequest inReq)
+	{
+		MediaArchive archive = getMediaArchive();
+		if (!Boolean.TRUE.equals(inReq.getPageValue("canviewsettings")))
+		{
+			inReq.putPageValue("error", "Not allowed to edit team members");
+			return;
+		}
+		String collectionid = inReq.getRequestParameter("collectionid");
+		String memberid = inReq.getRequestParameter("memberid");
+		Data member = memberid == null ? null : archive.query("librarycollectionusers").exact("id", memberid).exact("collectionid", collectionid).searchOne();
+		if (member == null)
+		{
+			inReq.putPageValue("error", "Team member not found");
+			return;
+		}
+		String ontheteam = inReq.getRequestParameter("ontheteam");
+		if (ontheteam != null)
+		{
+			member.setValue("ontheteam", Boolean.parseBoolean(ontheteam));
+		}
+		String roles = inReq.getRequestParameter("teamroles");
+		if (roles != null)
+		{
+			List<String> ids = new ArrayList<String>();
+			for (String role : roles.split(","))
+			{
+				if (!role.trim().isEmpty())
+				{
+					ids.add(role.trim());
+				}
+			}
+			member.setValue("teamroles", ids);
+		}
+		archive.saveData("librarycollectionusers", member);
+		inReq.putPageValue("member", member);
+	}
+
+	/**
+	 * Saves the chat message on the page ("data") as sent by the signed-in user, broadcasts it to the
+	 * open chats and fires the messagereceived event.
+	 */
+	public void saveChatMessage(WebPageRequest inReq)
+	{
+		MediaArchive archive = getMediaArchive();
+		Data data = (Data) inReq.getPageValue("data");
+
+		data.setValue("user", inReq.getUserName());
+		data.setValue("date", new Date());
+		archive.saveData("chatterbox", data);
+
+		ChatServer server = (ChatServer) archive.getModuleManager().getBean("system", "chatServer");
+		server.broadcastMessage(archive.getCatalogId(), data);
+
+		// Google notify
+		archive.fireDataEvent(inReq.getUser(), "chatterbox", "messagereceived", data);
+	}
+
+	/** Projects that cannot be found or joined. */
+	private static final String[] CLOSED_STATUSES = {"disabled", "closed", "pendingdelete"};
+
+	/**
+	 * Searches open community projects by name (query), and flags the ones the user is already on the
+	 * team of. Page values: hits, joinedids.
+	 */
+	public void searchProjects(WebPageRequest inReq)
+	{
+		inReq.putPageValue("hits", searchOpenProjects(inReq, inReq.getRequestParameter("query")));
+		inReq.putPageValue("joinedids", getJoinedProjectIds(inReq.getUserName()));
+	}
+
+	/** Open community projects whose name contains the query (all when empty), by name. */
+	public HitTracker searchOpenProjects(WebPageRequest inReq, String inQuery)
+	{
+		QueryBuilder builder = getMediaArchive().query("librarycollection").named("hits");
+		builder.orgroup("collectiontype", "1");
+		builder.orgroup("priviacylevel", "community");
+		for (String status : CLOSED_STATUSES)
+		{
+			builder.not("organizationstatus", status);
+		}
+		if (inQuery != null && !inQuery.trim().isEmpty())
+		{
+			builder.contains("name", inQuery.trim());
+		}
+		HitTracker hits = builder.sort("name").search(inReq);
+		hits.setHitsPerPage(100);
+		return hits;
+	}
+
+	/** Ids of the projects the user is on the team of. */
+	public Set<String> getJoinedProjectIds(String inUserid)
+	{
+		Collection<Data> rows = getMediaArchive().query("librarycollectionusers").exact("followeruser", inUserid).exact("ontheteam", "true").search();
+		Set<String> ids = new HashSet<String>();
+		for (Data row : rows)
+		{
+			ids.add(row.get("collectionid"));
+		}
+		return ids;
+	}
+
+	/** The projects the user is on the team of. Page values: hits, joinedids. */
+	public void loadUserProjects(WebPageRequest inReq)
+	{
+		Set<String> ids = getJoinedProjectIds(inReq.getUserName());
+
+		Collection<String> lookup = new ArrayList<String>(ids);
+		if (lookup.isEmpty())
+		{
+			lookup.add("NONE");
+		}
+		HitTracker hits = getMediaArchive().query("librarycollection").named("hits").ids(lookup).sort("name").search(inReq);
+		hits.setHitsPerPage(100);
+
+		inReq.putPageValue("hits", hits);
+		inReq.putPageValue("joinedids", ids);
+	}
+
+	/** Puts the signed-in user on the team of the project (collectionid). Idempotent. */
+	public void joinProject(WebPageRequest inReq)
+	{
+		Data project = loadOpenProject(inReq);
+		if (project == null)
+		{
+			return;
+		}
+		String privacy = project.get("priviacylevel");
+		boolean closed = privacy != null && !privacy.equals("community");
+		for (String status : CLOSED_STATUSES)
+		{
+			closed = closed || status.equals(project.get("organizationstatus"));
+		}
+		if (closed)
+		{
+			inReq.putPageValue("error", "This project is not open to join");
+			return;
+		}
+
+		Searcher usersearcher = getMediaArchive().getSearcher("librarycollectionusers");
+		String userid = inReq.getUserName();
+		Data membership = usersearcher.query().exact("collectionid", project.getId()).exact("followeruser", userid).searchOne();
+		if (membership == null)
+		{
+			membership = usersearcher.createNewData();
+			membership.setValue("collectionid", project.getId());
+			membership.setValue("followeruser", userid);
+			membership.setValue("addeddate", new Date());
+		}
+		if (!"true".equals(String.valueOf(membership.getValue("ontheteam"))))
+		{
+			membership.setValue("ontheteam", true);
+			usersearcher.saveData(membership, inReq.getUser());
+		}
+		inReq.putPageValue("project", project);
+	}
+
+	/**
+	 * Takes the signed-in user off the team of the project (collectionid). Idempotent, but the last
+	 * team member cannot leave.
+	 */
+	public void leaveProject(WebPageRequest inReq)
+	{
+		Data project = loadOpenProject(inReq);
+		if (project == null)
+		{
+			return;
+		}
+
+		Searcher usersearcher = getMediaArchive().getSearcher("librarycollectionusers");
+		Data membership = usersearcher.query().exact("collectionid", project.getId()).exact("followeruser", inReq.getUserName()).exact("ontheteam", "true").searchOne();
+		if (membership == null)
+		{
+			inReq.putPageValue("project", project);
+			return;
+		}
+		int teamsize = usersearcher.query().exact("collectionid", project.getId()).exact("ontheteam", "true").search().size();
+		if (teamsize <= 1)
+		{
+			inReq.putPageValue("error", "You are the only team member, so you cannot leave this project");
+			return;
+		}
+		usersearcher.delete(membership, inReq.getUser());
+		inReq.putPageValue("project", project);
+	}
+
+	private Data loadOpenProject(WebPageRequest inReq)
+	{
+		String collectionid = inReq.getRequestParameter("collectionid");
+		Data project = collectionid == null ? null : getMediaArchive().getCachedData("librarycollection", collectionid);
+		if (project == null)
+		{
+			log.warn("Project not found: " + collectionid);
+			inReq.putPageValue("error", "Project not found");
+		}
+		return project;
+	}
+
+	/**
+	 * The users that can still be added to the project (collectionid): enabled users who are not
+	 * already on its team, optionally limited to those whose name, screen name or email contains the
+	 * query. By name, at most 100. Page value: candidates.
+	 */
+	public List<User> loadTeamCandidates(WebPageRequest inReq)
+	{
+		String collectionid = inReq.getRequestParameter("collectionid");
+		Data project = collectionid == null ? null : getMediaArchive().getCachedData("librarycollection", collectionid);
+		if (project == null)
+		{
+			inReq.putPageValue("error", "Project not found");
+			return null;
+		}
+		Set<String> team = listTeam(project);
+		String query = inReq.getRequestParameter("query");
+		query = query == null ? "" : query.trim().toLowerCase();
+
+		List<User> candidates = new ArrayList<User>();
+		for (Object hit : getMediaArchive().query("user").all().search())
+		{
+			User user = getMediaArchive().getUser(((Data) hit).getId());
+			if (user == null || !user.isEnabled() || team.contains(user.getId()))
+			{
+				continue;
+			}
+			if (!query.isEmpty() && !matches(user, query))
+			{
+				continue;
+			}
+			candidates.add(user);
+		}
+		Collections.sort(candidates, new Comparator<User>() {
+			public int compare(User o1, User o2)
+			{
+				return o1.toString().compareToIgnoreCase(o2.toString());
+			}
+		});
+		if (candidates.size() > 100)
+		{
+			candidates = new ArrayList<User>(candidates.subList(0, 100));
+		}
+		inReq.putPageValue("candidates", candidates);
+		return candidates;
+	}
+
+	private boolean matches(User inUser, String inQuery)
+	{
+		for (String value : new String[] {inUser.getFirstName(), inUser.getLastName(), inUser.getScreenName(), inUser.getEmail(), inUser.getId()})
+		{
+			if (value != null && value.toLowerCase().contains(inQuery))
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	public int calcDaysRemaining(LibraryCollection inCollection)

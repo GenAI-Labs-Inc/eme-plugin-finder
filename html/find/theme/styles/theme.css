@@ -1152,7 +1152,7 @@ a.text-contrast:hover {
 
 .emtabs li a,
 .emsubnav > ul > li a {
-	background-color: var(--themed-tab-bar);
+	background-color: var(--themed-tab-btn);
 	color: var(--themed-tab-btn-text);
 }
 
@@ -3471,14 +3471,18 @@ li.filtersselected .selected-filters a strong {
 #emselectable th,
 .emdata th {
 	padding: 4px 10px;
-	border-top: 0 none;
 	font-size: 0.8rem;
 	line-height: 1.2;
 	height: var(--nav-btn-height);
 	text-align: center;
 	vertical-align: middle !important;
 	position: relative;
+	border-top: 0 none;
 	border-bottom: var(--1px-light);
+
+	background: var(--themed-th);
+	color: var(--themed-th-text);
+	border-bottom: 1px solid var(--themed-th-hover);
 }
 
 #main-results-table th::after,
@@ -3506,14 +3510,6 @@ li.filtersselected .selected-filters a strong {
 
 .emresultstable {
 	position: relative;
-}
-
-#main-results-table th,
-.emdata th,
-.emresultstable thead tr th {
-	background: var(--themed-th);
-	color: var(--themed-th-text);
-	border-bottom: 1px solid var(--themed-th-hover);
 }
 
 #sub-nav-tab {
@@ -3734,14 +3730,6 @@ li.filtersselected .selected-filters a strong {
 .tableheader-primarymedia {
 	width: 160px;
 	vertical-align: middle;
-}
-
-#emselectable th > div {
-	width: 100%;
-	height: 100%;
-	display: flex;
-	align-items: center;
-	justify-content: center;
 }
 
 .tablecell .faceprofileboximage {
@@ -5629,68 +5617,6 @@ table.greytxt {
 	color: #fff;
 }
 
-.fwlist,
-.fw {
-	margin: 0;
-	padding: 0;
-}
-
-.fwlist li {
-	margin: 0;
-	padding: 8px 8px 8px 26px;
-	width: 100%;
-	display: block;
-	border-bottom: var(--1px-light);
-}
-
-.fwlist li:nth-child(even) {
-	background: #f7f7f7;
-}
-
-#folders li {
-	height: 102px;
-}
-
-#folders li:hover {
-	background: #efefef;
-}
-
-#folders .folder {
-	background: url("../images/folder.png") 15px 8px no-repeat;
-	padding: 20px 0 0 0;
-	height: 102px;
-	position: relative;
-}
-
-#folders .folder a:hover {
-	text-decoration: none;
-}
-
-#folders .folder a:hover .alias {
-	text-decoration: underline;
-}
-
-#folders .alias {
-	font-weight: bold;
-	font-size: 1.2rem;
-}
-
-#folders .path {
-	font-size: 0.9rem;
-}
-
-.auto .folder::after {
-	background: url("../images/auto-icon.png");
-}
-
-.manual .folder::after {
-	background: url("../images/manual-icon.png");
-}
-
-.add .folder::after {
-	background: url("../images/add-icon.png");
-}
-
 .cat-folder .cat-name {
 	position: relative;
 	top: 35px;
@@ -5758,35 +5684,32 @@ table.greytxt {
 	background: url("../images/switch.png") 0 0 no-repeat;
 }
 
-li.add {
-	border-bottom: 0 none;
-}
-
-.add a {
-	margin: 38px 20px 0 0;
-}
-
-#folders .folder {
-	padding-left: 140px;
-	width: 100%;
-}
 
 #folders .folder-header {
-	background-color: #d5d5d5;
+	background-color: #e0e0e0;
+	padding:10px;
 }
 
-#folders .folders-name {
-	float: left;
-}
-
-.folders-actions {
-	padding-top: 30px;
-}
-
-.folders-name h3 {
+.fwlist {
+	list-style: none;
 	margin: 0;
-	padding-top: 5px;
+	padding: 0;	
 }
+.fwlist li {
+	border-bottom: var(--1px-light);
+	font-size: 0.9em;
+}
+
+.fwlist li:hover {
+	background: #efefef;
+}
+
+
+.fwlist .alias {
+	font-weight: bold;
+	font-size: 1.2em;
+}
+
 
 .fields .field {
 	width: 300px;
@@ -11210,6 +11133,8 @@ a.action-link:hover {
 	border-right: var(--1px-light);
 }
 
+.form-group { margin-bottom: 10px;}
+
 .postiz-postform {
 	color: var(--default-text);
 }
@@ -12325,20 +12250,6 @@ a.action-link:hover {
 	color: var(--text-link-color);
 }
 
-.edit-scenario,
-.delete-scenario {
-	font-size: 12px;
-	padding: 2px 6px;
-	margin-right: 4px;
-}
-
-.edit-scenario i {
-	color: royalblue;
-}
-
-.delete-scenario i {
-	color: tomato;
-}
 
 .scenario-description {
 	font-size: 0.9rem;

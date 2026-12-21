@@ -501,7 +501,7 @@ public class ProjectModule extends BaseMediaModule
 		{
 
 			inReq.setRequestParameter("collectionid", collectionid); // This was breaking redirects. Not sure it's
-																		// needed?
+			// needed?
 
 		}
 		return collectionid;
@@ -824,6 +824,112 @@ public class ProjectModule extends BaseMediaModule
 		return false;
 	}
 
+	/** Web sidebar: subscribes a user, and puts them on the team when addtoteam=true. */
+	public void addUserToTeam(WebPageRequest inReq)
+	{
+		getProjectManager(inReq).addUserToTeam(inReq, false);
+	}
+
+	/**
+	 * Stops the remaining actions when collectionid is not a project, so connectchat.json does not
+	 * create a topic or channel for nothing.
+	 */
+	public void requireCollection(WebPageRequest inReq)
+	{
+		if (inReq.getPageValue("librarycol") == null)
+		{
+			inReq.setCancelActions(true);
+		}
+	}
+
+	/** Cancels the page unless the loaded collection is a chatbot vendor (collectiontype 8). */
+	public void requireVendor(WebPageRequest inReq)
+	{
+		Data collection = (Data) inReq.getPageValue("librarycol");
+		if (collection == null || !"8".equals(collection.get("collectiontype")))
+		{
+			inReq.removePageValue("librarycol");
+			inReq.setCancelActions(true);
+		}
+	}
+
+	/** JSON API: follows or unfollows the project for the signed-in user. */
+	public void toggleFollow(WebPageRequest inReq)
+	{
+		getProjectManager(inReq).toggleFollow(inReq);
+	}
+
+	/** JSON API: owner (or administrator) edit of the project's details. */
+	public void updateCollection(WebPageRequest inReq)
+	{
+		getProjectManager(inReq).updateCollection(inReq);
+	}
+
+	/** JSON API: changes a team member's membership and roles. */
+	public void updateTeamMember(WebPageRequest inReq)
+	{
+		getProjectManager(inReq).updateTeamMember(inReq);
+	}
+
+	/** Saves and broadcasts the chat message on the page. */
+	public void saveChatMessage(WebPageRequest inReq)
+	{
+		getProjectManager(inReq).saveChatMessage(inReq);
+	}
+
+	/** JSON API: editors only; puts the error on the page instead of throwing. */
+	public void addTeamMember(WebPageRequest inReq)
+	{
+		if (!Boolean.TRUE.equals(canEditCollection(inReq)))
+		{
+			inReq.putPageValue("error", "Not allowed to edit this project");
+			return;
+		}
+		try
+		{
+			getProjectManager(inReq).addUserToTeam(inReq, true);
+		}
+		catch (OpenEditException e)
+		{
+			inReq.putPageValue("error", e.getMessage());
+		}
+	}
+
+	/** Searches open community projects (query). Page values: hits, joinedids. */
+	public void searchProjects(WebPageRequest inReq)
+	{
+		getProjectManager(inReq).searchProjects(inReq);
+	}
+
+	/** The projects the signed-in user is on the team of. Page values: hits, joinedids. */
+	public void loadUserProjects(WebPageRequest inReq)
+	{
+		getProjectManager(inReq).loadUserProjects(inReq);
+	}
+
+	/** Puts the signed-in user on the team of the project (collectionid). */
+	public void joinProject(WebPageRequest inReq)
+	{
+		getProjectManager(inReq).joinProject(inReq);
+	}
+
+	/** Takes the signed-in user off the team of the project (collectionid). */
+	public void leaveProject(WebPageRequest inReq)
+	{
+		getProjectManager(inReq).leaveProject(inReq);
+	}
+
+	/** JSON API: editors only; the users that can still be added to the project's team. */
+	public void loadTeamCandidates(WebPageRequest inReq)
+	{
+		if (!Boolean.TRUE.equals(canEditCollection(inReq)))
+		{
+			inReq.putPageValue("error", "Not allowed to edit this project");
+			return;
+		}
+		getProjectManager(inReq).loadTeamCandidates(inReq);
+	}
+
 	public Boolean canViewProfitAndLoss(WebPageRequest inReq)
 	{
 		ProjectManager manager = getProjectManager(inReq);
@@ -1079,7 +1185,7 @@ public class ProjectModule extends BaseMediaModule
 		}
 		asset.setProperty("importstatus", "needsmetadata");
 		asset.setValue("assetmodificationdate", contentitem.lastModified()); // This needs to be set or it will keep
-																				// thinking it's changed
+		// thinking it's changed
 		asset.setProperty("editstatus", "1"); // pending
 
 		// Category use ID?
@@ -1295,11 +1401,16 @@ public class ProjectModule extends BaseMediaModule
 			collections.add("NONE");
 		}
 
-		Collection topics = archive.query("collectiveproject").orgroup("parentcollectionid", collections).hitsPerPage(100).search();
+		Collection channels = archive.query("channel").exact("searchtype", "librarycollection").orgroup("dataid", collections).hitsPerPage(1000).search();
+		if (channels.isEmpty())
+		{
+			inReq.putPageValue("messages", new ListHitTracker());
+			return;
+		}
 
 		Searcher chats = archive.getSearcher("chatterbox");
 
-		HitTracker recent = chats.query().orgroup("channel", topics).sort("dateDown").search();
+		HitTracker recent = chats.query().orgroup("channel", channels).sort("dateDown").search();
 		inReq.putPageValue("messages", recent);
 	}
 
@@ -1478,23 +1589,17 @@ public class ProjectModule extends BaseMediaModule
 			return empty;
 		}
 		// Check permissions
-		QueryBuilder q = archive.query("collectiveproject").exact("parentcollectionid", collection).named("topics").hitsPerPage(10);
-
-		boolean only = Boolean.parseBoolean(inReq.findValue("onlyshowpublictopics"));
-		if (only)
+		Collection channels = archive.query("channel").exact("searchtype", "librarycollection").exact("dataid", collection.getId()).hitsPerPage(1000).search();
+		if (channels.isEmpty())
 		{
-			q.exact("teamproject", false);
+			ListHitTracker empty = new ListHitTracker();
+			inReq.putPageValue("messages", empty);
+			return empty;
 		}
-		Collection topics = q.search(inReq);
-		if (topics.isEmpty())
-		{
-			return new ListHitTracker();
-		}
-		inReq.putPageValue("topics", topics);
 
 		Searcher chats = archive.getSearcher("chatterbox");
 
-		HitTracker recent = chats.query().orgroup("channel", topics).named("hits").sort("dateDown").hitsPerPage(200).search(inReq);
+		HitTracker recent = chats.query().orgroup("channel", channels).named("hits").sort("dateDown").hitsPerPage(200).search(inReq);
 		inReq.putPageValue("messages", recent);
 
 		List messageids = new ArrayList(recent.size());
@@ -1655,7 +1760,7 @@ public class ProjectModule extends BaseMediaModule
 				exists.setId(referralcode);
 				exists.setName("Auto Created");
 				exists.setValue("collectionid", referralcode); // Assume this is a project could be OI from community
-																// area tho
+				// area tho
 				mediaArchive.saveData("collectivelinkreferralcode", exists);
 
 				// Data collection = (Data) mediaArchive.getCachedData("librarycollection",
@@ -1791,38 +1896,56 @@ public class ProjectModule extends BaseMediaModule
 
 		MediaArchive archive = getMediaArchive(inReq);
 
-		Collection savedassets = (Collection) inReq.getPageValue("savedassets");
+		Collection<Asset> savedassets = (Collection) inReq.getPageValue("savedassets");
 
 		Data message = null;
 		// Check if messageid is passed in
 		String messageid = inReq.getRequestParameter("messageid");
 		message = archive.getData("chatterbox", messageid);
+
+		if (savedassets == null)
+		{
+			savedassets = new ArrayList<Asset>();
+			String assetid = inReq.getRequestParameter("assetid");
+			if (assetid != null)
+			{
+				// Picked Assets
+				for (String aid : assetid.split(","))
+				{
+					Asset asset = archive.getCachedAsset(aid);
+					if (asset != null)
+					{
+						savedassets.add(asset);
+					}
+				}
+			}
+		}
+		if (savedassets == null || savedassets.isEmpty())
+		{
+			return;
+		}
 		Boolean broadcast = false;
 		if (message == null)
 		{
-			// Attachment only
-			if (savedassets != null && !savedassets.isEmpty())
-			{
-				// Create message as the user
-				String channel = inReq.getRequestParameter("channel");
+			// Create message as the user
+			String channel = inReq.getRequestParameter("channel");
 
-				Date now = new Date();
-				Searcher chatterboxsearcher = archive.getSearcher("chatterbox");
-				message = chatterboxsearcher.createNewData();
-				String messagetext = inReq.getRequestParameter("chatmessage");
-				message.setValue("user", inReq.getUserName());
-				message.setValue("date", now);
-				message.setValue("channel", channel);
+			Date now = new Date();
+			Searcher chatterboxsearcher = archive.getSearcher("chatterbox");
+			message = chatterboxsearcher.createNewData();
+			String messagetext = inReq.getRequestParameter("chatmessage");
+			message.setValue("user", inReq.getUserName());
+			message.setValue("date", now);
+			message.setValue("channel", channel);
 
-				message.setValue("message", messagetext);
-				String entityid = inReq.getRequestParameter("entityid");
-				message.setValue("entityid", entityid);
+			message.setValue("message", messagetext);
+			String entityid = inReq.getRequestParameter("entityid");
+			message.setValue("dataid", entityid);
 
-				chatterboxsearcher.saveData(message);
-				broadcast = true;
-				// inReq.putPageValue("messageid", message.getId());
-				inReq.putPageValue("chat", message);
-			}
+			chatterboxsearcher.saveData(message);
+			broadcast = true;
+			// inReq.putPageValue("messageid", message.getId());
+			inReq.putPageValue("chat", message);
 		}
 		if (message == null)
 		{
@@ -1835,22 +1958,10 @@ public class ProjectModule extends BaseMediaModule
 		{
 			for (Iterator iterator = savedassets.iterator(); iterator.hasNext();)
 			{
-				Data hit = (Data) iterator.next();
-				Asset asset = archive.getCachedAsset(hit.getId());
+				// Data hit = (Data) iterator.next();
+				// Asset asset = archive.getCachedAsset(hit.getId());
+				Asset asset = (Asset) iterator.next();
 
-				asset.addValue("attachedtomessageid", message.getId());
-				tosave.add(asset);
-			}
-		}
-
-		// When is getting here?
-		String[] assetids = inReq.getRequestParameters("assetid");
-		if (assetids != null)
-		{
-			for (int i = 0; i < assetids.length; i++)
-			{
-				String assetid = assetids[i];
-				Asset asset = archive.getCachedAsset(assetid);
 				asset.addValue("attachedtomessageid", message.getId());
 				tosave.add(asset);
 			}
@@ -1922,41 +2033,6 @@ public class ProjectModule extends BaseMediaModule
 
 		}
 
-	}
-
-	public void loadChatTopic(WebPageRequest inReq)
-	{
-		MediaArchive archive = getMediaArchive(inReq);
-		String topicid = inReq.findValue("channel");
-		if (topicid == null)
-		{
-			topicid = inReq.getRequestParameter("channel");
-		}
-
-		Data topic = archive.getCachedData("collectiveproject", topicid);
-
-		Searcher topicsearcher = archive.getSearcher("collectiveproject");
-
-		Data librarycol = (Data) inReq.getPageValue("librarycol");
-		if (librarycol != null && topic == null)
-		{
-			topic = topicsearcher.query().match("parentcollectionid", librarycol.getId()).sort("name").searchOne();
-		}
-		if (topic == null)
-		{
-			topic = topicsearcher.createNewData();
-			topic.setValue("moduleid", "librarycollection");
-			if (librarycol != null)
-			{
-				topic.setValue("parentcollectionid", librarycol.getId());
-			}
-
-			topic.setName("General");
-			topicsearcher.saveData(topic);
-		}
-		inReq.setRequestParameter("dataid", topic.getId());
-		// inReq.setRequestParameter("createnew", "true");
-		inReq.putPageValue("currenttopic", topic);
 	}
 
 	public void loadProjectLikes(WebPageRequest inReq)
@@ -2082,9 +2158,16 @@ public class ProjectModule extends BaseMediaModule
 
 		for (MultiValued message : messages)
 		{
-			MultiValued collectiveproject = (MultiValued) getMediaArchive(inReq).getCachedData("collectiveproject", message.get("channel"));
-
-			LibraryCollection project = (LibraryCollection) getMediaArchive(inReq).getCachedData("librarycollection", collectiveproject.get("parentcollectionid"));
+			Data channel = getMediaArchive(inReq).getCachedData("channel", message.get("channel"));
+			if (channel == null || !"librarycollection".equals(channel.get("searchtype")))
+			{
+				continue;
+			}
+			LibraryCollection project = (LibraryCollection) getMediaArchive(inReq).getCachedData("librarycollection", channel.get("dataid"));
+			if (project == null)
+			{
+				continue;
+			}
 
 			MultiValued community = (MultiValued) getMediaArchive(inReq).getCachedData("communitytag", project.get("communitytag"));
 

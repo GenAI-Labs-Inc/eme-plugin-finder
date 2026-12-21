@@ -55,12 +55,23 @@ public class ThemeModule extends BaseMediaModule
 		{
 			Data theme = (Data) iterator.next();
 
-			setTheme(inReq, theme);
+			saveTheme(inReq, theme);
 
 		}
 	}
 
-	public  void setTheme(WebPageRequest inReq, Data theme) throws UnsupportedEncodingException
+	public void saveCustomTheme(WebPageRequest inReq) throws UnsupportedEncodingException
+	{
+		MediaArchive archive = getMediaArchive(inReq);
+		// Process all the themes
+		String themeid = inReq.getRequestParameter("themeid");
+		Data theme = (Data) archive.getCachedData("theme", themeid);
+		saveTheme(inReq, theme);
+
+		
+	}
+
+	public  void saveTheme(WebPageRequest inReq, Data theme) throws UnsupportedEncodingException
 	{
 		MediaArchive archive = getMediaArchive(inReq);
 		String appid = inReq.findValue("applicationid");
@@ -149,28 +160,6 @@ public class ThemeModule extends BaseMediaModule
 		}
 	}
 
-	public void saveTheme(WebPageRequest inReq)
-	{
-		String catalogid = inReq.findPathValue("catalogid");
-		Searcher themeSearcher = getSearcherManager().getSearcher(catalogid, "theme");
-		String owner = inReq.findValue("applicationid");
-		if (owner != null)
-		{
-			Data theme = (Data) themeSearcher.searchById(owner + "theme");
-			if (theme == null)
-			{
-				theme = themeSearcher.createNewData();
-				theme.setId(owner + "theme");
-				theme.setSourcePath("themes");
-			}
-			String[] fields = inReq.getRequestParameters("field");
-			themeSearcher.updateData(inReq, fields, theme);
-			theme.setId(owner + "theme");
-			themeSearcher.saveData(theme, inReq.getUser());
-			inReq.putPageValue("theme", theme);
-		}
-	}
-
 	public Data loadTheme(WebPageRequest inReq)
 	{
 		String catalogid = inReq.findPathValue("catalogid");
@@ -197,13 +186,9 @@ public class ThemeModule extends BaseMediaModule
 		{
 			themeid = inReq.findPathValue("themeid");
 		}
-		if (themeid != null && "defaulttheme".equals(themeid))
-		{
-			themeid = null;
-		}
 		if (themeid == null)
 		{
-			themeid = "theme";
+			themeid = "defaulttheme";
 		}
 		//legacy theme id "theme"
 		if (themeid.equals("theme"))
@@ -218,7 +203,8 @@ public class ThemeModule extends BaseMediaModule
 
 		inReq.putPageValue("themeid", themeid);
 		String appid = inReq.findValue("applicationid");
-		inReq.putPageValue("themeprefix", "/" + appid + "/" + themeid);
+		
+		inReq.putPageValue("themeprefix", "/" + appid + "/theme/" + themeid);
 	}
 
 	public void loadDefaultTheme(WebPageRequest inReq)
@@ -253,7 +239,7 @@ public class ThemeModule extends BaseMediaModule
 			MediaArchive archive = getMediaArchive(inReq);
 			Data theme = archive.getData("theme", themeid);
 			inReq.putPageValue("defaulttheme", theme);
-			setTheme(inReq, theme);
+			saveTheme(inReq, theme);
 		}
 		catch (Exception e)
 		{

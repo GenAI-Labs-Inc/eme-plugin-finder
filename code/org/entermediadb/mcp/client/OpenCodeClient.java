@@ -1,6 +1,8 @@
 package org.entermediadb.mcp.client;
 
 import java.io.InputStream;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -8,9 +10,15 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
+import org.entermediadb.ai.agentjobs.AgentJobStep;
 import org.entermediadb.asset.MediaArchive;
 import org.entermediadb.jsonrpc.JsonRpcScanner;
 import org.entermediadb.scripts.ScriptLogger;
@@ -19,6 +27,8 @@ import org.json.simple.JSONObject;
 import org.openedit.CatalogEnabled;
 import org.openedit.Data;
 import org.openedit.ModuleManager;
+import org.openedit.MultiValued;
+import org.openedit.OpenEditException;
 import org.openedit.util.HttpSharedConnection;
 import org.openedit.util.JSONParser;
 
@@ -49,6 +59,8 @@ import org.openedit.util.JSONParser;
  */
 public class OpenCodeClient implements CatalogEnabled
 {
+    private static final Log log = LogFactory.getLog(OpenCodeClient.class);
+
     protected static final String DEFAULT_SERVER_URL = "http://127.0.0.1:49374";
     protected static final long DEFAULT_EVENT_TIMEOUT_MS = TimeUnit.SECONDS.toMillis(30);
 
@@ -60,12 +72,14 @@ public class OpenCodeClient implements CatalogEnabled
     protected static final long SEND_MESSAGE_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(10);
 
     protected final List<JSONObject> fieldRecentEvents = new ArrayList<>();
+    protected final Map<String, BlockingQueue<JSONObject>> fieldSessionQueues = new ConcurrentHashMap<>();
     protected long fieldEventSeq = 0;
     protected String fieldServerUrl = DEFAULT_SERVER_URL;
     protected HttpSharedConnection fieldConnection;
     protected Thread listener;
     protected volatile boolean fieldListening = false;
     protected volatile CloseableHttpResponse fieldEventResponse;
+    protected boolean fieldEventStreamReady;
 
     // Basic auth credentials for the OpenCode server (see "opencode pair"). The username is
     // fixed by the server; the password is generated at pairing time and typically kept in the
@@ -195,6 +209,25 @@ public class OpenCodeClient implements CatalogEnabled
         return fieldListening;
     }
 
+    /** Wait until the SSE subscription is established before sending a prompt. */
+    public boolean awaitEventStream(long inTimeoutMs) throws InterruptedException
+    {
+        long deadline = System.currentTimeMillis() + inTimeoutMs;
+        synchronized (fieldRecentEvents)
+        {
+            while (!fieldEventStreamReady && fieldListening)
+            {
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0)
+                {
+                    break;
+                }
+                fieldRecentEvents.wait(remaining);
+            }
+            return fieldEventStreamReady;
+        }
+    }
+
     // ---------------------------------------------------------------------
     // Event stream
     // ---------------------------------------------------------------------
@@ -232,7 +265,9 @@ public class OpenCodeClient implements CatalogEnabled
             JsonRpcScanner scanner = null;
             try
             {
-                HttpGet method = new HttpGet(getServerUrl() + "/api/event");
+                String endpoint = getServerUrl() + "/api/event";
+                log.info("Start listening to: " + endpoint);
+                HttpGet method = new HttpGet(endpoint);
                 method.addHeader("Accept", "text/event-stream");
                 response = getConnection().sharedExecute(method);
                 fieldEventResponse = response;
@@ -240,11 +275,17 @@ public class OpenCodeClient implements CatalogEnabled
                 int status = response.getStatusLine().getStatusCode();
                 if (status < 200 || status >= 300)
                 {
-                    throw new Exception("Unexpected status from /api/event: " + status);
+                    throw new Exception("Unexpected status from /api/event: " + status + " " + response.getStatusLine().getReasonPhrase());
+                    
                 }
 
                 InputStream input = response.getEntity().getContent();
                 scanner = new JsonRpcScanner(input, "UTF-8");
+                synchronized (fieldRecentEvents)
+                {
+                    fieldEventStreamReady = true;
+                    fieldRecentEvents.notifyAll();
+                }
                 while (fieldListening)
                 {
                     JSONObject event = scanner.nextEvent();
@@ -265,6 +306,11 @@ public class OpenCodeClient implements CatalogEnabled
             finally
             {
                 fieldEventResponse = null;
+                synchronized (fieldRecentEvents)
+                {
+                    fieldEventStreamReady = false;
+                    fieldRecentEvents.notifyAll();
+                }
                 if (scanner != null)
                 {
                     try
@@ -304,6 +350,16 @@ public class OpenCodeClient implements CatalogEnabled
                 fieldRecentEvents.remove(0);
             }
             fieldRecentEvents.notifyAll();
+        }
+        // Hand the event to whoever is waiting on this session; this thread must never block
+        String sessionId = sessionIdOf(inEvent);
+        if (sessionId != null)
+        {
+            BlockingQueue<JSONObject> queue = fieldSessionQueues.get(sessionId);
+            if (queue != null)
+            {
+                queue.offer(inEvent);
+            }
         }
     }
 
@@ -441,11 +497,127 @@ public class OpenCodeClient implements CatalogEnabled
             .replace("${title}", inTitle)
             .replace("${directory}", inFolder);
 
+        log.info(jsonStr);
+        
         JSONObject json = (JSONObject) new JSONParser().parse(jsonStr);
         return (JSONObject) unwrapData(postJson("/api/session", json));
     }
 
-    public Collection<JSONObject> listSessions() 
+    /**
+     * Creates a session in inFolder with an explicit permission ruleset, a JSON array of
+     * {@code {action, resource, effect}} rules (effects: allow, ask, deny). Later rules override
+     * earlier ones, so start with a broad allow and follow it with the denials.
+     */
+    public JSONObject createSession(String inTitle, String inFolder, JSONArray inPermissions)
+    {
+        JSONObject location = new JSONObject();
+        location.put("directory", inFolder);
+        JSONObject json = new JSONObject();
+        json.put("title", inTitle);
+        json.put("agent", "build");
+        json.put("location", location);
+        json.put("permissions", inPermissions);
+        getConnection().putSharedHeader("x-opencode-directory", inFolder);
+        Object created = unwrapData(postJson("/api/session", json));
+        JSONObject session = asObject(created);
+        if (session == null || session.get("id") == null)
+        {
+            // A rejected request comes back as an error body, not an exception
+            throw new IllegalStateException("OpenCode did not create a session in " + inFolder + ": " + created);
+        }
+        return session;
+    }
+
+    /** True when OpenCode still knows the session; a missing one answers with an error body that has no id */
+    public boolean sessionExists(String inSessionId)
+    {
+        if (inSessionId == null || inSessionId.isEmpty())
+        {
+            return false;
+        }
+        JSONObject session = getSession(inSessionId);
+        return session != null && inSessionId.equals(stringOf(session.get("id")));
+    }
+
+    /** The folder the session works in ({@code location.directory}), or null when OpenCode does not know the session */
+    public String sessionDirectory(String inSessionId)
+    {
+        if (!sessionExists(inSessionId))
+        {
+            return null;
+        }
+        JSONObject location = asObject(getSession(inSessionId).get("location"));
+        return location == null ? null : stringOf(location.get("directory"));
+    }
+
+    /**
+     * Posts a prompt to the session. The v2 prompt endpoint never blocks, so this returns as soon as OpenCode
+     * has accepted it; the turn's progress arrives on the queue from {@link #openEventQueue(String)}.
+     * Returns null when accepted, otherwise why not.
+     */
+    public String sendPrompt(String inSessionId, String inText)
+    {
+        Object posted = postJson("/api/session/" + inSessionId + "/prompt", promptBody(inText));
+        JSONObject message = asObject(unwrapData(posted));
+        if (message == null || message.get("id") == null)
+        {
+            return "OpenCode did not accept the prompt: " + posted;
+        }
+        return null;
+    }
+
+    // ---------------------------------------------------------------------
+    // Per-session event queues
+    // ---------------------------------------------------------------------
+
+    /** Event type put on a queue that another caller took over, so its reader stops waiting */
+    public static final String SUPERSEDED = "client.superseded";
+
+    /**
+     * Opens a queue that receives every event for the session from now on. The SSE thread only hands events
+     * over, so a reader can block on the queue and wakes the moment OpenCode sends something. Only one reader
+     * per session: a second call takes over, and the first reader's queue gets a {@link #SUPERSEDED} event.
+     * Always call {@link #closeEventQueue(String, BlockingQueue)} when done.
+     */
+    @SuppressWarnings("unchecked")
+    public BlockingQueue<JSONObject> openEventQueue(String inSessionId)
+    {
+        BlockingQueue<JSONObject> queue = new LinkedBlockingQueue<JSONObject>();
+        BlockingQueue<JSONObject> old = fieldSessionQueues.put(inSessionId, queue);
+        if (old != null)
+        {
+            JSONObject superseded = new JSONObject();
+            superseded.put("type", SUPERSEDED);
+            superseded.put("data", new JSONObject());
+            old.offer(superseded);
+        }
+        return queue;
+    }
+
+    /** Stops feeding inQueue, unless another reader has already taken the session over */
+    public void closeEventQueue(String inSessionId, BlockingQueue<JSONObject> inQueue)
+    {
+        fieldSessionQueues.remove(inSessionId, inQueue);
+    }
+
+    /** The session an event belongs to; form.created nests it under data.form */
+    protected static String sessionIdOf(JSONObject inEvent)
+    {
+        JSONObject data = asObject(inEvent.get("data"));
+        if (data == null)
+        {
+            return null;
+        }
+        String sessionId = stringOf(data.get("sessionID"));
+        if (sessionId == null)
+        {
+            JSONObject form = asObject(data.get("form"));
+            sessionId = form == null ? null : stringOf(form.get("sessionID"));
+        }
+        return sessionId;
+    }
+
+    public Collection<JSONObject> listSessions()
     {
         CloseableHttpResponse response = null;
         try
@@ -533,7 +705,20 @@ public class OpenCodeClient implements CatalogEnabled
      */
     public void sendPromptAsync(String inSessionId, String inText) 
     {
-        postJson("/api/session/" + inSessionId + "/prompt", promptBody(inText));
+        CloseableHttpResponse response = null;
+        try
+        {
+            response = getConnection().sharedPostWithJson(getServerUrl() + "/api/session/" + inSessionId + "/prompt", promptBody(inText));
+            int status = response.getStatusLine().getStatusCode();
+            if (status < 200 || status >= 300)
+            {
+                throw new OpenEditException("OpenCode prompt rejected for session " + inSessionId + ": HTTP " + status);
+            }
+        }
+        finally
+        {
+            getConnection().release(response);
+        }
     }
 
     /**
@@ -794,10 +979,22 @@ public class OpenCodeClient implements CatalogEnabled
         return inValue == null ? null : inValue.toString();
     }
 
-    Map<String, SessionStatus> sessionMap = new HashMap<>(); //Expire old ones?
+    Map<String, SessionStatus> sessionMap = new ConcurrentHashMap<>(); //Expire old ones?
 
-    public SessionStatus startSessionId(Data agentJobStep, String workingpath, String query) {
+    public SessionStatus startSessionId(AgentJobStep agentJobStep, String workingpath, String query) {
         // Implementation for starting a session with the given parameters
+        if( query == null || query.trim().isEmpty()) {
+            throw new IllegalArgumentException("Query cannot be null or empty");
+        }
+        boolean dailyreuse = isDailyReuseJob(agentJobStep);
+        if (dailyreuse)
+        {
+            SessionStatus reused = reuseTodaysSession(agentJobStep, query);
+            if (reused != null)
+            {
+                return reused;
+            }
+        }
         String title = query.length() > 200 ? query.substring(0, 200) : query;
 
         JSONObject session = createSession(title,workingpath);
@@ -806,7 +1003,7 @@ public class OpenCodeClient implements CatalogEnabled
         SessionStatus status = new SessionStatus();
         status.setSessionId(sessionId);
         status.setStartDate(new Date());
-        status.setAgentJobStep(agentJobStep); // You can set this to the appropriate Data object if available
+        status.setAgentJobStep(agentJobStep.getAgentJobStepData()); // You can set this to the appropriate Data object if available
         status.setCompleted(false);
         // Only events from this point on are relevant to this session's run.
         synchronized (fieldRecentEvents)
@@ -814,7 +1011,78 @@ public class OpenCodeClient implements CatalogEnabled
             status.setLastEventSeq(fieldEventSeq);
         }
         sessionMap.put(agentJobStep.getId(), status);
+        if (dailyreuse)
+        {
+            // Remember the session on the step so later runs today reuse it, even after a restart
+            MultiValued stepdata = agentJobStep.getAgentJobStepData();
+            stepdata.setValue("opencodesessionid", sessionId);
+            stepdata.setValue("opencodesessiondate", new Date());
+            getMediaArchive().saveData("agentjobstep", stepdata);
+        }
         sendPromptAsync(sessionId, query);
+        return status;
+    }
+
+    /** True when the step's agentjob asks to keep one opencode session per day ("sessionreuse" = "daily"). */
+    protected boolean isDailyReuseJob(AgentJobStep agentJobStep)
+    {
+        String jobid = agentJobStep.getAgentJobStepData().get("agentjob");
+        if (jobid == null || jobid.isEmpty())
+        {
+            return false;
+        }
+        Data job = getMediaArchive().getData("agentjob", jobid);
+        return job != null && "daily".equals(job.get("sessionreuse"));
+    }
+
+    /**
+     * Reattaches to the session saved on the step when it was created today and OpenCode still
+     * knows it, so repeating runs of a daily-reuse job share one conversation per day. Sends the
+     * prompt as a new turn on that session. Returns null when a new session is needed (no saved
+     * session, a new day, OpenCode has lost it, or the prompt was rejected).
+     */
+    protected SessionStatus reuseTodaysSession(AgentJobStep agentJobStep, String query)
+    {
+        MultiValued stepdata = agentJobStep.getAgentJobStepData();
+        String sessionid = stepdata.get("opencodesessionid");
+        Date created = stepdata.getDate("opencodesessiondate");
+        if (sessionid == null || created == null)
+        {
+            return null;
+        }
+        LocalDate sessionday = created.toInstant().atZone(ZoneId.systemDefault()).toLocalDate();
+        if (!LocalDate.now().equals(sessionday))
+        {
+            return null; // New day, new session
+        }
+        if (!sessionExists(sessionid))
+        {
+            log.info("OpenCode session " + sessionid + " of step " + agentJobStep.getId() + " is gone; starting a new one");
+            return null;
+        }
+        SessionStatus status = new SessionStatus();
+        status.setSessionId(sessionid);
+        status.setStartDate(new Date());
+        status.setAgentJobStep(stepdata);
+        status.setCompleted(false);
+        // Only events from this point on belong to the new turn.
+        synchronized (fieldRecentEvents)
+        {
+            status.setLastEventSeq(fieldEventSeq);
+        }
+        sessionMap.put(agentJobStep.getId(), status);
+        try
+        {
+            sendPromptAsync(sessionid, query);
+        }
+        catch (RuntimeException ex)
+        {
+            // The session may be busy or gone; fall back to a fresh one
+            log.warn("Could not prompt OpenCode session " + sessionid + " for step " + agentJobStep.getId() + "; starting a new one", ex);
+            sessionMap.remove(agentJobStep.getId());
+            return null;
+        }
+        log.info("Reusing OpenCode session " + sessionid + " for step " + agentJobStep.getId());
         return status;
     }
 
@@ -853,7 +1121,7 @@ public class OpenCodeClient implements CatalogEnabled
                     applySessionEvent(inLog,status, event);
                     status.setLastEventSeq(seq);
                 }
-                if (status.isCompleted() || status.getPendingPermissionId() != null)
+                if (status.isCompleted() || status.getConfirmationPendingId() != null)
                 {
                     return status;
                 }
@@ -889,7 +1157,7 @@ public class OpenCodeClient implements CatalogEnabled
         {
             if (inStatus.getSessionId().equals(stringOf(data.get("sessionID"))))
             {
-                inStatus.setPendingPermissionId(stringOf(data.get("id")));
+                inStatus.setConfirmationPendingId(stringOf(data.get("id")));
                 // message is optional in permission.asked; otherwise use what opencode gave: action + resources
                 String text = stringOf(data.get("message"));
                 if (text == null || text.isEmpty())
@@ -911,7 +1179,7 @@ public class OpenCodeClient implements CatalogEnabled
             JSONObject form = asObject(data.get("form"));
             if (form != null && inStatus.getSessionId().equals(stringOf(form.get("sessionID"))))
             {
-                inStatus.setPendingPermissionId(stringOf(form.get("id")));
+                inStatus.setConfirmationPendingId(stringOf(form.get("id")));
                 inStatus.setCurrentQuestion(stringOf(form.get("title")));
                 inStatus.setPendingForm(form);
                 inStatus.setPendingStatus("question");
@@ -920,9 +1188,9 @@ public class OpenCodeClient implements CatalogEnabled
         else if ("permission.replied".equals(type))
         {
             String permissionId = stringOf(data.get("requestID"));
-            if (permissionId != null && permissionId.equals(inStatus.getPendingPermissionId()))
+            if (permissionId != null && permissionId.equals(inStatus.getConfirmationPendingId()))
             {
-                inStatus.setPendingPermissionId(null);
+                inStatus.setConfirmationPendingId(null);
                 inStatus.setCurrentQuestion(null);
             }
         }
@@ -930,9 +1198,9 @@ public class OpenCodeClient implements CatalogEnabled
         {
             // data = {id, sessionID, answer?}; id is the form id
             String formId = stringOf(data.get("id"));
-            if (formId != null && formId.equals(inStatus.getPendingPermissionId()))
+            if (formId != null && formId.equals(inStatus.getConfirmationPendingId()))
             {
-                inStatus.setPendingPermissionId(null);
+                inStatus.setConfirmationPendingId(null);
                 inStatus.setCurrentQuestion(null);
                 inStatus.setPendingForm(null);
             }
@@ -946,7 +1214,7 @@ public class OpenCodeClient implements CatalogEnabled
                 String message = error == null ? null : stringOf(error.get("message"));
                 inStatus.setError(message != null ? message : stringOf(data.get("error")));
                 // The run is over, so any permission still pending can no longer be answered.
-                inStatus.setPendingPermissionId(null);
+                inStatus.setConfirmationPendingId(null);
                 inStatus.setCurrentQuestion(null);
                 inStatus.setCompleted(true);
             }
@@ -957,7 +1225,7 @@ public class OpenCodeClient implements CatalogEnabled
             {
                 // A cancelled run did not finish the task; report it as an error, not a success.
                 inStatus.setError("Session was interrupted before completing");
-                inStatus.setPendingPermissionId(null);
+                inStatus.setConfirmationPendingId(null);
                 inStatus.setCurrentQuestion(null);
                 inStatus.setCompleted(true);
             }
@@ -967,7 +1235,7 @@ public class OpenCodeClient implements CatalogEnabled
             // succeeded ends the turn; failed and interrupted are handled above. The agent can be
             // blocked on a permission when the turn ends, so only mark completed when nothing is
             // pending — after replyToPermission the run resumes and ends again.
-            if (inStatus.getPendingPermissionId() == null)
+            if (inStatus.getConfirmationPendingId() == null)
             {
                 inStatus.setCompleted(true);
             }
@@ -975,7 +1243,10 @@ public class OpenCodeClient implements CatalogEnabled
         else
         {
             // Log unhandled event types for debugging purposes
-            inLog.debug("OpenCodeClient received unhandled event type: " + type);
+            if (inLog != null)
+            {
+                inLog.debug("OpenCodeClient received unhandled event type: " + type);
+            }
         }
 
     }
