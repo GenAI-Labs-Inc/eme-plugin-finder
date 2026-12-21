@@ -202,7 +202,11 @@ public class AdaptiveTutorialUserCommentSkill extends AdaptiveTutorialBaseSkill
 				offer = recent.substring(o, e < 0 ? recent.length() : e).trim();
 			}
 			long started = System.currentTimeMillis();
-			String excerpts = org ? findReferenceExcerpts(orgdocs, topicOfDoc, sent, usermessage, offer, questiontext) : findReferenceExcerpts(tutorialid, sent, usermessage, offer, questiontext);
+			// IRIS tab: the pages of the documents the router picked by title come first (2), the keyword
+			// search over every document fills the rest; pages already sent are skipped (inSent).
+			Collection<MultiValued> routed = org ? routeDocuments(tutorMessageContext, orgdocs, offer != null ? offer : usermessage) : null;
+			String routedexcerpts = routed == null || routed.isEmpty() ? "" : routedExcerpts(routed, topicOfDoc, sent, usermessage, offer, questiontext);
+			String excerpts = org ? routedexcerpts + findReferenceExcerpts(orgdocs, topicOfDoc, sent, routedexcerpts.isEmpty() ? 3 : 2, usermessage, offer, questiontext) : findReferenceExcerpts(tutorialid, sent, usermessage, offer, questiontext);
 			log.info("Tutor excerpts: " + excerpts.length() + " chars in " + (System.currentTimeMillis() - started) + " ms");
 			tutorMessageContext.putContextValue("referenceexcerpts", viewed + excerpts);
 			if (question != null)
@@ -895,6 +899,100 @@ public class AdaptiveTutorialUserCommentSkill extends AdaptiveTutorialBaseSkill
 	 */
 	protected String findReferenceExcerpts(Collection<MultiValued> docs, Map<String, String> inTopicOfDoc, Map<String, String> inSent, String... queries)
 	{
+		return findReferenceExcerpts(docs, inTopicOfDoc, inSent, 3, queries);
+	}
+
+	/**
+	 * IRIS tab: up to three documents picked by title for inQuery (call chat_tutor_route), most likely
+	 * first. The keyword search and the embedding server both rank a long manual above the one-page
+	 * policy a scenario question is about; its title names it. Empty on small talk (3 words or fewer),
+	 * few documents or any failure: the keyword search then works alone, as before.
+	 */
+	protected Collection<MultiValued> routeDocuments(TutorMessageContext inContext, Collection<MultiValued> inDocs, String inQuery)
+	{
+		java.util.List<MultiValued> picked = new java.util.ArrayList<MultiValued>();
+		if (inDocs == null || inDocs.size() < 4 || inQuery == null || inQuery.trim().split("\\s+").length <= 3)
+		{
+			return picked;
+		}
+		java.util.List<MultiValued> docs = new java.util.ArrayList<MultiValued>(inDocs);
+		StringBuilder titles = new StringBuilder();
+		for (int i = 0; i < docs.size(); i++)
+		{
+			titles.append(i + 1).append(". ").append(docs.get(i).getName()).append("\n");
+		}
+		try
+		{
+			long started = System.currentTimeMillis();
+			inContext.putContextValue("routetitles", titles.toString());
+			inContext.putContextValue("routequery", inQuery);
+			JSONObject res = getMediaArchive().getLlmConnection("thinking").callStructure(inContext, "chat_tutor_route").getResponsePayload();
+			Object nums = res == null ? null : res.get("docs");
+			for (Object n : nums instanceof JSONArray ? (JSONArray) nums : new JSONArray())
+			{
+				int i = ((Number) n).intValue() - 1;
+				if (i >= 0 && i < docs.size() && picked.size() < 3 && !picked.contains(docs.get(i)))
+				{
+					picked.add(docs.get(i));
+				}
+			}
+			StringBuilder names = new StringBuilder();
+			for (MultiValued d : picked)
+			{
+				names.append(names.length() > 0 ? " | " : "").append(d.getName());
+			}
+			log.info("Tutor route: " + names + " in " + (System.currentTimeMillis() - started) + " ms");
+		}
+		catch (Exception e)
+		{
+			log.warn("Tutor route failed, keyword search only", e);
+		}
+		finally
+		{
+			inContext.getContext().remove("routetitles");
+			inContext.getContext().remove("routequery");
+		}
+		return picked;
+	}
+
+	/**
+	 * One page of each of the first two routed documents: its best page for the queries, or its
+	 * page 1 when their words match none (the router read the title, the learner used other words:
+	 * "mi cuñado quiere vendernos repuestos" names nothing in the conflict of interest policy).
+	 * ponytail: page 1 can be a cover or an index in a long manual; rank its pages with the
+	 * embedding server (/query, parent_ids = this document) when that shows up in answers.
+	 */
+	protected String routedExcerpts(Collection<MultiValued> inRouted, Map<String, String> inTopicOfDoc, Map<String, String> inSent, String... queries)
+	{
+		StringBuilder out = new StringBuilder();
+		int n = 0;
+		for (MultiValued doc : inRouted)
+		{
+			if (n++ == 2)
+			{
+				break;
+			}
+			String found = findReferenceExcerpts(java.util.Collections.singletonList(doc), inTopicOfDoc, inSent, 1, queries);
+			if (found.isEmpty() && !inSent.containsKey(doc.getName()))
+			{
+				Data page = getMediaArchive().query("entityassetpage").exact("entityasset", doc.getId()).exact("pagenum", "1").searchOne();
+				String text = page == null ? null : page.get("markdowncontent");
+				if (text != null && !text.isEmpty())
+				{
+					text = text.length() > 4000 ? text.substring(0, 4000) : text;
+					inSent.put(doc.getName(), text);
+					inSent.put(doc.getName() + "|1", text);
+					found = "[" + doc.getName() + ", p. 1]\n" + text + "\n\n";
+				}
+			}
+			out.append(found);
+		}
+		return out.toString();
+	}
+
+	/** findReferenceExcerpts with the number of pages to send (3 by default). */
+	protected String findReferenceExcerpts(Collection<MultiValued> docs, Map<String, String> inTopicOfDoc, Map<String, String> inSent, int inMaxPages, String... queries)
+	{
 		if (docs.isEmpty())
 		{
 			return "";
@@ -911,7 +1009,7 @@ public class AdaptiveTutorialUserCommentSkill extends AdaptiveTutorialBaseSkill
 		// words cannot drown the learner's: the best 2 pages of every query but the last, which
 		// fills up to 3.
 		Map<String, Data> pages = new LinkedHashMap<String, Data>();
-		for (int i = 0; i < queries.length && pages.size() < 3; i++)
+		for (int i = 0; i < queries.length && pages.size() < inMaxPages; i++)
 		{
 			StringBuilder terms = new StringBuilder();
 			// Words of 4+ letters only, punctuation stripped: "?" and "*" are wildcards to the
@@ -927,7 +1025,7 @@ public class AdaptiveTutorialUserCommentSkill extends AdaptiveTutorialBaseSkill
 			{
 				continue;
 			}
-			int limit = i < queries.length - 1 ? pages.size() + 2 : 3;
+			int limit = i < queries.length - 1 ? Math.min(pages.size() + 2, inMaxPages) : inMaxPages;
 			for (Object hit : getMediaArchive().query("entityassetpage").orgroup("entityasset", docs).match("description", terms.toString().trim()).hitsPerPage(3).search().getPageOfHits())
 			{
 				Data page = (Data) hit;
@@ -1140,9 +1238,11 @@ public class AdaptiveTutorialUserCommentSkill extends AdaptiveTutorialBaseSkill
 		// ponytail: every library document for every learner; librarycollectionSearchSecurity needs a
 		// request this skill has not. Filter by collection when a library holds restricted documents.
 		java.util.Set<String> seen = new java.util.HashSet<String>(inTopicOfDoc.keySet());
+		java.util.List<String> library = new java.util.ArrayList<String>();
 		for (Object o : getMediaArchive().query("entityasset").exists("librarycollection").search())
 		{
 			MultiValued doc = (MultiValued) o;
+			library.add(doc.getName());
 			if (seen.add(doc.getId()))
 			{
 				docs.add(doc);
@@ -1154,6 +1254,17 @@ public class AdaptiveTutorialUserCommentSkill extends AdaptiveTutorialBaseSkill
 			for (String topic : topicnames.values())
 			{
 				inOverview.append("\n- ").append(topic).append(':').append(lines.containsKey(topic) ? lines.get(topic) : " (no tutorial yet)");
+			}
+		}
+		// Without this list the model believed it only had the topics' material ("solo tengo cargados
+		// los materiales del curso", 2026-12-21): the library was searched but never named.
+		if (!library.isEmpty())
+		{
+			java.util.Collections.sort(library);
+			inOverview.append(inOverview.length() > 0 ? "\n" : "").append("Company library: you also have these ").append(library.size()).append(" company documents (policies, procedures, standards), on any subject and for every learner. Name them when asked what you have access to. Each message brings the excerpts found for it; a document's content is citable only from an excerpt:");
+			for (String name : library)
+			{
+				inOverview.append("\n- ").append(name);
 			}
 		}
 		return docs;
