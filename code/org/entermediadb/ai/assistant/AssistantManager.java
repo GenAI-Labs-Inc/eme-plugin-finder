@@ -183,9 +183,14 @@ public class AssistantManager extends BaseAiManager
 		}
 		if (chatMessageContext.getChannel() == null)
 		{
-
 			chatMessageContext.setChannel(inChannel);
 		}
+
+		if (chatMessageContext.get("currentscenario") == null)
+		{
+			chatMessageContext.put("currentscenario", inChannel.get("startup_scenario"));
+		}
+
 		Collection<MultiValued> messages = archive.query("chatterbox").exact("channel", inChannel.getId()).sort("dateDown").search();
 		Collection<MultiValued> filtered = loadChannelChatHistory(messages);
 		chatMessageContext.putRoot("channelchathistory", filtered);
@@ -231,7 +236,7 @@ public class AssistantManager extends BaseAiManager
 			// hitory?
 			if (agentContext == null)
 			{
-				agentContext = (AgentContext) getMediaArchive().getBean("baseAgentContext",false);
+				agentContext = (AgentContext) getMediaArchive().getBean("baseAgentContext", false);
 				Data channel = getMediaArchive().getCachedData("channel", inChannel.getId());
 				if (channel == null)
 				{
@@ -377,9 +382,9 @@ public class AssistantManager extends BaseAiManager
 	}
 
 	/**
-	 * The step the newest agent message in the channel said should handle the next user message
-	 * (its nextfunctionname), or null when no agent message names one. The web chat sends this itself
-	 * with every message (chatterbox.js lookupFunctionName); this covers clients that do not.
+	 * The step the newest agent message in the channel said should handle the next user message (its
+	 * nextfunctionname), or null when no agent message names one. The web chat sends this itself with
+	 * every message (chatterbox.js lookupFunctionName); this covers clients that do not.
 	 */
 	protected String findNextFunctionName(Data inChannel)
 	{
