@@ -190,6 +190,7 @@ public class JsonDataModule extends BaseJsonModule
 		newdata.setProperty("sourcepath", sourcepath);
 
 		searcher.saveData(newdata, inReq.getUser());
+		forgetCachedSetting(archive, searchtype, newdata);
 		archive.fireDataEvent(inReq.getUser(), searcher.getSearchType(), "saved", newdata);
 
 		inReq.putPageValue("searcher", searcher);
@@ -301,6 +302,7 @@ public class JsonDataModule extends BaseJsonModule
 			return;
 		}
 		searcher.delete(data, inReq.getUser());
+		forgetCachedSetting(archive, searchtype, data);
 		inReq.putPageValue("data", data);
 		// inReq.putPageValue("searcher", searcher);
 
@@ -346,9 +348,19 @@ public class JsonDataModule extends BaseJsonModule
 		Map request = inReq.getJsonRequest();
 		populateJsonData(request, searcher, newdata);
 		searcher.saveData(newdata, inReq.getUser());
+		forgetCachedSetting(archive, searchtype, newdata);
 		archive.fireDataEvent(inReq.getUser(), searcher.getSearchType(), "saved", newdata);
 		inReq.putPageValue("searcher", searcher);
 		inReq.putPageValue("data", newdata);
+	}
+
+	/** getCatalogSettingValue caches each setting with no expiry; a write through this API must drop it, as setCatalogSettingValue does. */
+	protected void forgetCachedSetting(MediaArchive inArchive, String inSearchType, Data inData)
+	{
+		if ("catalogsettings".equals(inSearchType) && inData != null && inData.getId() != null)
+		{
+			inArchive.getCacheManager().remove("catalogsettings", inData.getId());
+		}
 	}
 
 	public void getUUID(WebPageRequest inReq)
