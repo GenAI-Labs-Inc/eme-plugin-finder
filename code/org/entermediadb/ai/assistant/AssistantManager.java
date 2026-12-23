@@ -188,7 +188,9 @@ public class AssistantManager extends BaseAiManager
 
 		if (chatMessageContext.get("currentscenario") == null)
 		{
-			chatMessageContext.put("currentscenario", inChannel.get("startup_scenario"));
+			// startup_scenario holds "scenario.step" (AgentModule.sendWelcomeIfNeeded); currentscenario is the scenario id only
+			String startup = inChannel.get("startup_scenario");
+			chatMessageContext.put("currentscenario", startup == null ? null : startup.split("\\.")[0]);
 		}
 
 		Collection<MultiValued> messages = archive.query("chatterbox").exact("channel", inChannel.getId()).sort("dateDown").search();

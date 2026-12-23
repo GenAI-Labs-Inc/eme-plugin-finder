@@ -1038,16 +1038,24 @@ public class AgentJobManager implements SkillStatusListener, CatalogEnabled
 		{
 			stepid = parts[0];
 		}
-		if (job == null)
-		{
-			log.error("No agentjob set on context for step: " + inFunctionParts);
-			return false;
-		}
-
-		AgentJobStep step = job.findEnabled(stepid);
+		AgentJobStep step = job == null ? null : job.findEnabled(stepid);
 		if (step == null)
 		{
-			log.error("No step found for id: " + stepid + " in agentjob " + job.getId());
+			// The context's job is from another scenario, or from a scenario id this catalog does not have
+			// (e.g. a client still sending a renamed scenario, or a "scenario.step" path): run the step from its own scenario.
+			Data template = getMediaArchive().getCachedData("automationstep", stepid);
+			String scenario = template == null ? null : template.get("automationscenario");
+			if (scenario != null && (job == null || !scenario.equals(job.getScenarioId())))
+			{
+				log.info("Step " + stepid + " is not in agentjob " + (job == null ? null : job.getId()) + ", switching to scenario " + scenario);
+				job = importScenario(scenario, inContext);
+				inContext.setCurrentAgentJob(job);
+				step = job.findEnabled(stepid);
+			}
+		}
+		if (step == null)
+		{
+			log.error("No step found for id: " + stepid + " in agentjob " + (job == null ? null : job.getId()));
 			return false;
 		}
 		AgentContext currentContext = createAgentContext(inContext, step);

@@ -217,6 +217,18 @@ public class AgentModule extends BaseMediaModule
 			}
 		}
 
+		// A scenario id this catalog does not have (clients still send the old "chat_tutor"; catalogs built from the XML
+		// lists only have its renamed "eme_server_tutor") would copy into an agentjob with no steps: use the step's own scenario.
+		if (functionname != null && mediaArchive.getCachedData("automationscenario", currentscenarioid) == null)
+		{
+			String[] fparts = functionname.split("\\.");
+			Data stepdata = mediaArchive.getCachedData("automationstep", fparts[fparts.length - 1]);
+			if (stepdata != null && stepdata.get("automationscenario") != null)
+			{
+				currentscenarioid = stepdata.get("automationscenario");
+			}
+		}
+
 		// See if change of scenario
 		if (chatAgentContext.getCurrentAgentJob() != null && !currentscenarioid.equals(chatAgentContext.getCurrentAgentJob().getScenarioId()))
 		{
