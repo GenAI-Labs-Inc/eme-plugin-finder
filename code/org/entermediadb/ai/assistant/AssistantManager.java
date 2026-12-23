@@ -324,7 +324,7 @@ public class AssistantManager extends BaseAiManager
 
 		// Add new agentmessage
 		MultiValued agentmessage = null;
-		if ("system".equals(recentmessage.get("messagetype")))
+		if ("system".equals(recentmessage.get("messagetype")) && !isLearnerTurn(recentmessage.get("agentcontextvalues")))
 		{
 			agentmessage = recentmessage;
 		}
@@ -786,6 +786,24 @@ public class AssistantManager extends BaseAiManager
 		return manager;
 	}
 
+	/** True for a system row that carries a learner's question (agentcontextvalues.query), not an agent-side trigger. */
+	protected boolean isLearnerTurn(String inAgentContextValues)
+	{
+		if (inAgentContextValues == null || !inAgentContextValues.contains("\"query\""))
+		{
+			return false;
+		}
+		try
+		{
+			Object query = ((JSONObject) new org.json.simple.parser.JSONParser().parse(inAgentContextValues)).get("query");
+			return query != null && !query.toString().trim().isEmpty();
+		}
+		catch (Exception e)
+		{
+			return false;
+		}
+	}
+
 	public void sendSystemMessage(ChatMessageContext inContext, String inUser, String message, String functionname)
 	{
 		sendSystemMessage(inContext, inUser, message, functionname, null);
@@ -799,7 +817,9 @@ public class AssistantManager extends BaseAiManager
 		// Save a message
 		Data chat = archive.getSearcher("chatterbox").createNewData();
 		chat.setValue("messagetype", "system");
-		chat.setValue("user", "agent");
+		// A learner's follow-up (TestU posts it as a system row with its text in agentcontextvalues.query) stays the
+		// learner's row: the reply gets its own row instead of overwriting it, so history, the chat list and analytics see both.
+		chat.setValue("user", isLearnerTurn(inAgentContextValues) ? inUser : "agent");
 		chat.setValue("useralias", inUser);
 		chat.setValue("date", new Date());
 		chat.setValue("functionname", functionname);
