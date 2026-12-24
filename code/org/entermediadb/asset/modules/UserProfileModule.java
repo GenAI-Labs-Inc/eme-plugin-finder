@@ -233,9 +233,19 @@ public class UserProfileModule extends BaseMediaModule
 		String userid = inReq.getRequestParameter("username");
 
 		User user = archive.getUser(userid);
-		/*
-		 * if( !user.getId().equals( inReq.getUser().getId() ) ) { //checkAdminPermission(inReq); }
-		 */
+		// A user saves only their own profile; another user's needs an administrator (audit 2026-09: was open to anyone).
+		User current = inReq.getUser();
+		if (user == null || current == null || (!user.getId().equals(current.getId()) && !current.isInGroup("administrators")))
+		{
+			if (inReq.getResponse() != null)
+			{
+				inReq.getResponse().setStatus(current == null ? 401 : 403);
+			}
+			inReq.putPageValue("status", "forbidden");
+			inReq.putPageValue("saved", false);
+			inReq.setCancelActions(true);
+			return;
+		}
 
 		Map params = inReq.getParameterMap();
 		Object fields = params.get("field");
